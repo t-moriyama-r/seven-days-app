@@ -39,7 +39,7 @@ admin.post('/age/:id', async (c) => {
     if (!isAdult(birth, d.now())) { await removeMinor(d, a.person_key); await audit(d, c.get('admin'), 'age_minor', a.user_id); return back('18歳未満のため、利用を止めて、情報を消しました。'); }
   } else if (!(reason = pick(AGE_REJECT, f.reason))) return back('理由を選んでください。');
   const ok = f.do === 'ok', done = ok ? 'approved' : 'rejected';
-  await d.db.batch([...willDrop(d, [a.file_key]), st(d, 'UPDATE age_checks SET status=?, reason=?, file_key=NULL WHERE id=?', done, reason, id), st(d, 'UPDATE users SET age_status=?, seen_at=? WHERE id=?', done, d.now(), a.user_id)]);
+  await d.db.batch([...willDrop(d, [a.file_key]), st(d, "UPDATE age_checks SET status=?, reason=?, file_key=NULL, doc_type='' WHERE id=?", done, reason, id), st(d, 'UPDATE users SET age_status=?, seen_at=? WHERE id=?', done, d.now(), a.user_id)]);
   await dropFiles(d, [a.file_key]); await audit(d, c.get('admin'), 'age_' + done, a.user_id);
   const u = await userById(d, a.user_id); if (u) await mail(d, u, 'お知らせがあります', ok ? '年齢の確認が終わりました。ログインしてご利用ください。' : '年齢を確認できませんでした。ログインして、理由をご確認ください。');
   return c.redirect('/admin/age', 303);
