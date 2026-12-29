@@ -18,8 +18,11 @@ Node.js 22が必要です。
 npm ci
 npm test
 npm run test:worker
+npm run test:browser
 npm run dev
 ```
+
+`npm run test:browser` は、アプリを本物のChromeで開き、登録からチャットが残るまでを通します。幅320、375、430の画面で、はみ出し、押すところの大きさ、読み上げを確かめます。画面の画像は `.tmp/shots/` に残ります。Chromeが見つからないときは、`CHROME_PATH` に実行ファイルの場所を入れてください。
 
 `npm run dev` は、手元のパソコンだけでアプリを動かします。確認コードのメールは送られず、コマンドの画面に出ます。
 
@@ -36,7 +39,7 @@ npm run dev
 | `migrations/` | データベースの表 |
 | `demo/` | ブラウザーの中だけで動かす試作版 |
 | `scripts/` | 組み立て、検査、手元で動かす道具。`restore.mjs` と `closed.ts` は、控えから戻すときに使う |
-| `test/` | 時計を進めて確かめるテスト。番号は [設計](docs/design.md) と対応する |
+| `test/` | 時計を進めて確かめるテストと、Chromeで開いて確かめるテスト。番号は [設計](docs/design.md) と対応する |
 
 データの控えと戻し方は [docs/backup.md](docs/backup.md) にあります。`npm run test:restore` で、手元で最後まで確かめられます。
 
