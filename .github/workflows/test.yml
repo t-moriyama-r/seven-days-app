@@ -17,12 +17,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - run: npm run check:secrets
+        env:
+          # この印より後のコミットを、毎回すべて見る。印は、検査を入れる前の最後のコミット。
+          # Pull RequestではGitHubが作る仮の取り込みを含めないように、枝の先を使う
+          CHECK_RANGE: 327dee3e6515b5582a47b7270ccf58a3c6cb635f..${{ github.event.pull_request.head.sha || github.sha }}
       - run: npm run typecheck
       - run: npm test
       - run: npm run test:worker
