@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
+import { statements } from '../scripts/migrations.mjs';
 const HOST = 'https://app.test', enc = (x) => Buffer.from(typeof x === 'string' ? x : JSON.stringify(x)).toString('base64url');
 const mails = [], RSA = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
 let mf, db, pair, other, turnstile = true;
@@ -21,7 +21,7 @@ before(async () => {
     },
   }));
   db = await mf.getD1Database('DB');
-  const sql = readFileSync('migrations/0001_init.sql', 'utf8').replace(/--.*$/gm, ''); await db.batch(sql.split(';').map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s)));
+  await db.batch(statements().map((s) => db.prepare(s)));
 });
 after(() => mf.dispose());
 class Browser {

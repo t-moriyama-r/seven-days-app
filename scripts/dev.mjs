@@ -2,6 +2,7 @@ import { build } from 'esbuild';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
+import { statements } from './migrations.mjs';
 // 手元だけで動かす。アプリは公開版と同じで、メールはこの画面に出し、運営の署名はここで付ける
 const port = Number(process.env.PORT ?? 8787), origin = `http://localhost:${port}`, team = 'local', aud = 'local';
 mkdirSync('.tmp', { recursive: true });
@@ -18,7 +19,7 @@ const mf = new Miniflare(convertV4MiniflareOptions({
   },
 }));
 const db = await mf.getD1Database('DB');
-await db.batch(readFileSync('migrations/0001_init.sql', 'utf8').replace(/--.*$/gm, '').split(';').map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s)));
+await db.batch(statements().map((s) => db.prepare(s)));
 setInterval(async () => (await mf.getWorker()).scheduled({ cron: '*/5 * * * *' }), 60_000).unref();
 createServer(async (q, r) => {
   if (q.headers.host !== `localhost:${port}`) return r.writeHead(302, { Location: origin + q.url }).end();

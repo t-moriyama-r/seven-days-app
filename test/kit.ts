@@ -1,4 +1,4 @@
-import schema from '../migrations/0001_init.sql';
+import schema from 'migrations:all';
 import { d1, MemoryFiles } from '../dev/db-shim.ts';
 import { nodeEngine } from '../dev/engine-node.ts';
 import { createApp } from '../src/app.tsx';
