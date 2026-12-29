@@ -1,11 +1,11 @@
 import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
 import { userById } from '../core/auth.ts';
-import { AGE_REJECT, DAY, LIMITS } from '../core/config.ts';
+import { AGE_REJECT } from '../core/config.ts';
 import { all, audit, dropFiles, mail, one, readFile, run, st, willDrop } from '../core/db.ts';
 import type { AppEnv } from '../core/deps.ts';
 import { dayLabel, isAdult, pick, timeLabel, validDate } from '../core/util.ts';
-import { restore, stopMinor, stoppedMember, stoppedMembers, suspendPerson, type Stopped } from '../week/match.ts';
+import { daysLeft, reportsOn, restore, stopMinor, stoppedMember, stoppedMembers, suspendPerson, type Stopped } from '../week/match.ts';
 import { Empty, Flash, Options, Page } from '../views/ui.tsx';
 
 export const admin = new Hono<AppEnv>();
@@ -51,6 +51,7 @@ admin.get('/photos/:id', async (c) => { const d = c.get('deps'), p = await one<{
 admin.post('/photos/:id', async (c) => { const d = c.get('deps'), f = await c.req.parseBody(); await run(d, "UPDATE photos SET status=? WHERE user_id=? AND file_key=? AND status='pending'", f.do === 'ok' ? 'approved' : 'rejected', c.req.param('id'), String(f.seen ?? '')); await audit(d, c.get('admin'), 'photo_' + f.do, c.req.param('id')); return c.redirect('/admin/photos', 303); });
 interface Rep { id: string; target_key: string; target_name: string; category: string; detail_enc: string | null; evidence_enc: string | null; status: string; action: string | null; created_at: number; banned: number; active: number }
 const REP = "SELECT r.*, EXISTS (SELECT 1 FROM banned b WHERE b.person_key=r.target_key) AS banned, EXISTS (SELECT 1 FROM users u WHERE u.person_key=r.target_key AND u.status='active') AS active FROM reports r";
+const halted = (r: Rep) => !!r.banned && !r.active; // 止める途中で失敗して、まだ使えているなら、もう一度止められるようにする
 admin.get('/reports', async (c) => { const list = await all<Rep>(c.get('deps'), `${REP} ORDER BY r.status DESC, r.created_at DESC LIMIT 50`);
   return c.html(<Adm title="通報" on="/admin/reports">{list.length ? <ul class="plain">{list.map((r) => <li><div><b>{r.target_name}さんについて</b><small>{r.category}、{at(r.created_at)}</small></div><a class="btn line small" href={`/admin/reports/${r.id}`}>{r.status === 'open' ? '確かめる' : r.action}</a></li>)}</ul> : <Empty title="通報はありません" />}</Adm>); });
 admin.get('/reports/:id', async (c) => {
@@ -58,7 +59,7 @@ admin.get('/reports/:id', async (c) => {
   const talk = r.evidence_enc ? (JSON.parse(await d.keys.open('evidence:' + r.id, r.evidence_enc)) as { by: string; at: number; text: string }[]) : null;
   return c.html(<Adm title={`${r.target_name}さんへの通報`} on="/admin/reports"><p>{r.category}、{at(r.created_at)}</p>{r.detail_enc ? <p class="box">{await d.keys.open('report:' + r.id, r.detail_enc)}</p> : null}
     <h2>添えられた会話</h2>{talk ? <ul class="evidence">{talk.map((m) => <li class={m.by === '相手' ? 'target' : ''}><small>{m.by} {at(m.at)}</small><p>{m.text}</p></li>)}</ul> : <p class="note">会話は添えられていません。</p>}
-    {r.status === 'open' ? <form class="actions" method="post" action={`/admin/reports/${r.id}`}>{r.banned ? <><span class="note">この会員はもう止まっています。</span><button class="btn line" name="do" value="done">確認済みにする</button></> : <button class="btn line" name="do" value="none">問題なし</button>}{r.banned ? null : <button class="btn danger" name="do" value="stop">{r.active ? 'この会員を止める' : '退会した相手が登録し直せないようにする'}</button>}</form> : <p>処理済み: {r.action}</p>}{r.status === 'open' ? <form class="actions" method="post" action={`/admin/reports/${r.id}`} data-confirm={`${r.target_name}さんを18歳未満として止め、メールアドレスやプロフィールを消しますか。元に戻せません。`}><input type="hidden" name="do" value="minor" /><button class="btn line">18歳未満なので、止めて情報を消す</button></form> : null}</Adm>);
+    {r.status === 'open' ? <form class="actions" method="post" action={`/admin/reports/${r.id}`}>{halted(r) ? <><span class="note">この会員はもう止まっています。</span><button class="btn line" name="do" value="done">確認済みにする</button></> : <button class="btn line" name="do" value="none">問題なし</button>}{halted(r) ? null : <button class="btn danger" name="do" value="stop">{r.active ? 'この会員を止める' : '退会した相手が登録し直せないようにする'}</button>}</form> : <p>処理済み: {r.action}</p>}{r.status === 'open' ? <form class="actions" method="post" action={`/admin/reports/${r.id}`} data-confirm={`${r.target_name}さんを18歳未満として止め、メールアドレスやプロフィールを消しますか。元に戻せません。`}><input type="hidden" name="do" value="minor" /><button class="btn line">18歳未満なので、止めて情報を消す</button></form> : null}</Adm>);
 });
 admin.post('/reports/:id', async (c) => {
   const d = c.get('deps'), f = await c.req.parseBody(), r = await one<Rep>(d, `${REP} WHERE r.id=? AND r.status='open'`, c.req.param('id')); if (!r) return c.redirect('/admin/reports', 303);
@@ -74,7 +75,7 @@ const skip = (p: string | undefined) => (/^[1-9]\d{0,5}$/.test(p ?? '') ? Number
 /** 1件多く読んで、続きがあるかを見る */
 const Pager = ({ path, from, more }: { path: string; from: number; more: boolean }) => <div class="actions">{from ? <a class="btn line small" href={`${path}?p=${from / PAGE}`}>新しいものへ</a> : null}{more ? <a class="btn line small" href={`${path}?p=${from / PAGE + 2}`}>古いものへ</a> : null}</div>;
 const nameOf = (m: Stopped) => (m.nickname ? `${m.nickname}さん` : 'プロフィールのない会員');
-const Why = ({ m, now }: { m: Stopped; now: number }) => <>{at(m.suspended_at)}に停止、理由は{m.category ? `「${m.category}」の通報` : '記録なし'}、あと{Math.ceil((m.suspended_at + LIMITS.suspendedDays * DAY - now) / DAY)}日で情報が消えます</>;
+const Why = ({ m, now }: { m: Stopped; now: number }) => <>{at(m.suspended_at)}に停止、理由は{m.category ? `「${m.category}」の通報` : '記録なし'}、あと{daysLeft(m, now)}日で情報が消えます</>;
 admin.get('/members', async (c) => {
   const d = c.get('deps'), from = skip(c.req.query('p')), list = await stoppedMembers(d, PAGE + 1, from);
   return c.html(<Adm title="止めている会員" on="/admin/members"><Flash text={c.req.query('ok') ? '停止を解きました。' : null} /><Flash text={c.req.query('e')} bad /><p class="note">18歳未満として止めた人は、ここには出ません。停止も解けません。</p>
@@ -82,7 +83,8 @@ admin.get('/members', async (c) => {
 });
 admin.get('/members/:id', async (c) => {
   const d = c.get('deps'), m = await stoppedMember(d, c.req.param('id')); if (!m) return c.notFound();
-  return c.html(<Adm title={`${nameOf(m)}の停止を解く`} on="/admin/members"><Flash text={c.req.query('e')} bad /><p><Why m={m} now={d.now()} />。</p><p class="note">解くと、同じメールアドレスでまた使えます。停止で終わったマッチは戻りません。</p>
+  const { n, open } = await reportsOn(d, m.id), others = n - (m.category ? 1 : 0); // 止めた理由の通報は、上に出しているので数えない
+  return c.html(<Adm title={`${nameOf(m)}の停止を解く`} on="/admin/members"><Flash text={c.req.query('e')} bad /><p><Why m={m} now={d.now()} />。</p><p>{others ? `ほかの通報が${others}件あります。${open ? `うち${open}件は、まだ確かめていません。` : 'すべて確かめています。'}` : 'ほかの通報はありません。'}</p><p class="note">解くと、同じメールアドレスでまた使えます。停止で終わったマッチは戻りません。</p>
     <form class="form" method="post" action={`/admin/members/${m.id}`} data-confirm={`${nameOf(m)}の停止を解きますか。また使えるようになります。`}><label for="why">停止を解く理由</label><input id="why" name="why" maxlength={200} required /><p class="note">理由は操作の記録に1年残ります。ニックネーム、連絡先、会話の中身など、会員の情報は書かないでください。</p><button class="btn">停止を解く</button></form></Adm>);
 });
 admin.post('/members/:id', async (c) => {
