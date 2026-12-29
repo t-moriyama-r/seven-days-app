@@ -100,7 +100,7 @@ export async function leave(d: Deps, id: string, waitlistToo = true): Promise<vo
     willDropOf(d, id),
     ...endWhere(d, 'left', '(m.a_id=?2 OR m.b_id=?2)', id),
     ...keepApart(d, who.person_key, now + LIMITS.personKeyDays * DAY),
-    ...['profiles', 'photos', 'age_checks', 'sessions'].map((t) => st(d, `DELETE FROM ${t} WHERE user_id=?`, id)),
+    ...['profiles', 'photos', 'age_checks', 'sessions', 'mail_queue'].map((t) => st(d, `DELETE FROM ${t} WHERE user_id=?`, id)),
     st(d, 'DELETE FROM likes WHERE from_id=?1 OR to_id=?1', id), st(d, 'DELETE FROM passes WHERE from_id=?1 OR to_id=?1', id),
     ...(waitlistToo ? ['login_codes', 'waitlist'] : ['login_codes']).map((t) => st(d, `DELETE FROM ${t} WHERE email_hash=(SELECT email_hash FROM users WHERE id=?)`, id)),
     st(d, "UPDATE users SET status='left', left_at=?2, email_hash=NULL, email_enc=NULL, gender=NULL, birth_year=NULL, area=NULL, age_status='none' WHERE id=?1", id, now),
@@ -120,7 +120,7 @@ export async function removeMinor(d: Deps, key: string): Promise<void> {
 export async function suspend(d: Deps, id: string): Promise<void> {
   await d.db.batch([
     ...endWhere(d, 'suspended', '(m.a_id=?2 OR m.b_id=?2)', id),
-    st(d, 'DELETE FROM sessions WHERE user_id=?', id), st(d, 'DELETE FROM likes WHERE from_id=?1 OR to_id=?1', id),
+    st(d, 'DELETE FROM sessions WHERE user_id=?', id), st(d, 'DELETE FROM mail_queue WHERE user_id=?', id), st(d, 'DELETE FROM likes WHERE from_id=?1 OR to_id=?1', id),
     st(d, "UPDATE users SET status='suspended', suspended_at=?2 WHERE id=?1 AND status='active'", id, d.now()),
     st(d, 'INSERT OR REPLACE INTO banned (person_key,until) SELECT person_key,?2 FROM users WHERE id=?1', id, d.now() + LIMITS.personKeyDays * DAY),
   ]);

@@ -1,6 +1,5 @@
 import { DAY, HOUR, LIMITS } from './core/config.ts';
-import { userById } from './core/auth.ts';
-import { all, dropFiles, mail, one, rateLimit, run, st, tellOperator, willDrop } from './core/db.ts';
+import { all, dropFiles, one, OPERATOR_SUBJECT, queueAge, queueMail, rateLimit, run, sealMail, sendMails, st, tellOperator, willDrop } from './core/db.ts';
 import type { Deps } from './core/deps.ts';
 import { leave, purge, settle } from './week/match.ts';
 import { WARN_MS } from './week/rules.ts';
@@ -13,16 +12,20 @@ export async function housekeeping(d: Deps): Promise<void> {
   await step('settle', () => settle(d));
   await step('purge', () => purge(d));
   await step('warn', async () => {
-    // 残り24時間のお知らせ。先に印を付けるので、2回は送らない
-    const due = await all<{ id: string; a_id: string; b_id: string }>(d, 'UPDATE matches SET warned_at=?1 WHERE id IN (SELECT id FROM matches WHERE ended_at IS NULL AND warned_at IS NULL AND expires_at>?1 AND expires_at<=?2 ORDER BY expires_at LIMIT ?3) RETURNING id, a_id, b_id', now, now + WARN_MS, LIMITS.mailsPerRun / 2);
-    for (const m of due) for (const id of [m.a_id, m.b_id]) { const u = await userById(d, id); if (u) await mail(d, u, 'お知らせがあります', 'もうすぐ消えるマッチがあります。残りは24時間を切りました。\nログインしてご確認ください。'); }
+    // 残り24時間のお知らせ。控えるのと印を付けるのを同じまとまりで行うので、2回は控えず、途中で落ちても抜けない
+    const due = 'SELECT id FROM matches WHERE ended_at IS NULL AND warned_at IS NULL AND expires_at>?1 AND expires_at<=?2 ORDER BY expires_at LIMIT ?3', p = [now, now + WARN_MS, LIMITS.mailsPerRun / 2];
+    await d.db.batch([
+      st(d, `INSERT INTO mail_queue (id,user_id,match_id,body_enc,next_at,created_at) SELECT lower(hex(randomblob(16))), u.id, m.id, ?4, ?1, ?1 FROM matches m JOIN users u ON u.id IN (m.a_id,m.b_id) WHERE m.id IN (${due})`, ...p, await sealMail(d, 'お知らせがあります', 'もうすぐ消えるマッチがあります。残りは24時間を切りました。\nログインしてご確認ください。')),
+      st(d, `UPDATE matches SET warned_at=?1 WHERE id IN (${due})`, ...p),
+    ]);
   });
   await step('age', async () => {
     // 72時間たっても確かめていない書類の画像は消して、送り直してもらう
     for (const a of await all<{ id: string; user_id: string; file_key: string }>(d, "SELECT id,user_id,file_key FROM age_checks WHERE status='pending' AND submitted_at<=? LIMIT 5", now - LIMITS.ageImageHours * HOUR)) {
-      await d.db.batch([...willDrop(d, [a.file_key]), st(d, "UPDATE age_checks SET status='expired', file_key=NULL WHERE id=?", a.id), st(d, "UPDATE users SET age_status='none', seen_at=?2 WHERE id=?1 AND age_status='pending'", a.user_id, now)]);
+      await d.db.batch([
+        ...await queueAge(d, a.user_id, 'お手続きのお願い', '年齢確認が間に合いませんでした。お手数ですが、もう一度画像を送ってください。', undefined, "EXISTS (SELECT 1 FROM age_checks WHERE id=?6 AND status='pending')", a.id),
+        ...willDrop(d, [a.file_key]), st(d, "UPDATE age_checks SET status='expired', file_key=NULL WHERE id=?", a.id), st(d, "UPDATE users SET age_status='none', seen_at=?2 WHERE id=?1 AND age_status='pending'", a.user_id, now)]);
       await dropFiles(d, [a.file_key]);
-      const u = await userById(d, a.user_id); if (u) await mail(d, u, 'お手続きのお願い', '年齢確認が間に合いませんでした。お手数ですが、もう一度画像を送ってください。');
     }
   });
   await step('files', async () => {
@@ -37,13 +40,15 @@ export async function housekeeping(d: Deps): Promise<void> {
   await step('remind', async () => {
     // 見落としを防ぐため、残っている間は半日ごとに運営へ知らせる
     const wait = (await one<{ age: number; rep: number }>(d, "SELECT (SELECT COUNT(*) FROM age_checks WHERE status='pending' AND submitted_at<=?1) AS age, (SELECT COUNT(*) FROM reports WHERE status='open' AND created_at<=?1) AS rep", now - 6 * HOUR))!;
-    if ((wait.age || wait.rep) && (await rateLimit(d, 'tell:rest', 1, 12 * HOUR))) await tellOperator(d, `確かめていないものが残っています。年齢確認${wait.age}件、通報${wait.rep}件です。`);
+    if ((wait.age || wait.rep) && (await rateLimit(d, 'tell:rest', 1, 12 * HOUR))) await (await queueMail(d, null, OPERATOR_SUBJECT, `確かめていないものが残っています。年齢確認${wait.age}件、通報${wait.rep}件です。`)).run();
   });
   await step('expire', () => d.db.batch([
     ...['sessions', 'login_codes', 'rate_limits'].map((t) => st(d, `DELETE FROM ${t} WHERE expires_at<=?`, now)),
     st(d, "DELETE FROM reports WHERE status='closed' AND closed_at<=?", now - LIMITS.reportDays * DAY),
     st(d, 'DELETE FROM audit_log WHERE at<=?', now - 365 * DAY),
+    st(d, 'DELETE FROM mail_queue WHERE created_at<=?', now - LIMITS.mailHours * HOUR),
   ]));
+  await step('mail', () => sendMails(d, LIMITS.mailsPerRun - 1)); // 1件は、下の失敗の知らせのために空けておく
   if (failed.length) {
     if (await rateLimit(d, 'tell:failed', 1, 12 * HOUR).catch(() => true)) await tellOperator(d, `定期の片付けの一部が失敗しました(${failed.join('、')})。記録を確かめてください。`);
     throw new Error('housekeeping failed: ' + failed.join(','));
