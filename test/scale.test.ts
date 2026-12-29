@@ -10,7 +10,7 @@ import { kit } from './kit.ts';
 // 本物と同じ種類のデータベースに架空の会員を入れ、画面ごとに数える。人数を変えて測るときは SCALE=4 npm test
 const SCALE = Number(process.env.SCALE ?? 1), USERS = 5000 * SCALE, MATCHES = 20_000 * SCALE;
 /** 読んでよい行の数。運営の「はじめ」は会員を数えるので人数に比例し、ほかは会員の数によらない */
-const MAX = { search: 80, searchSeen: 1500, searchLiked: 800, likes: 50, likes100: 600, talks: 100, talksHeavy: 1200, chat: 150, poll: 15, cron: 50, admin: USERS * 1.2, adminList: 150, signup: 60, leave: 200 };
+const MAX = { search: 80, searchSeen: 1500, searchLiked: 800, likes: 50, likes100: 600, talks: 100, talksHeavy: 400, chat: 150, poll: 15, cron: 50, admin: USERS * 1.2, adminList: 150, signup: 60, leave: 200 };
 type Row = Record<string, string | number | null>;
 const { convertV4MiniflareOptions, Miniflare } = createRequire(process.cwd() + '/package.json')('miniflare'), mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: 'export default {}', compatibilityDate: '2026-12-01', cf: false, d1Databases: ['DB'] }));
 let k: Awaited<ReturnType<typeof kit>>, heavy: InstanceType<typeof k.Person>, popular: typeof heavy, usual: typeof heavy, chat = '', used = { read: 0, written: 0 };
