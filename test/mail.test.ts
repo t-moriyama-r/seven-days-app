@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { LIMITS } from '../src/core/config.ts';
-import { mail, sendMails, tellOperator } from '../src/core/db.ts';
-import { MailRefused, type Mail } from '../src/core/deps.ts';
+import { AGE_REJECT, LIMITS } from '../src/core/config.ts';
+import { randomId } from '../src/core/crypto.ts';
+import { queueMail, sendMails, sendNow, tellOperator } from '../src/core/db.ts';
+import { MailRefused, type Deps, type Mail } from '../src/core/deps.ts';
 import { makeDeps } from '../src/platform.ts';
 import { suspend } from '../src/week/match.ts';
 import { jpeg, kit } from './kit.ts';
 
 const MIN = 60_000, WARN = /残りは24時間/;
+/** 控えてから、すぐに送る */
+const mail = async (d: Deps, u: { id: string }, subject: string, text: string) => { const id = randomId(); await (await queueMail(d, u.id, subject, text, id)).run(); await sendNow(d, id); };
 /** メール会社の代わり。fail の間は送れず、tried に頼んだ回数を残す */
 async function post() {
   const k = await kit(), box = { fail: null as Error | null, tried: [] as Mail[] }, ok = k.deps.mailer.send;
@@ -15,6 +18,10 @@ async function post() {
   const queue = () => k.q('SELECT * FROM mail_queue'), user = (id: string) => k.q('SELECT * FROM users WHERE id=?', id)[0];
   return { ...k, box, queue, user, down: () => { box.fail = new Error('止まっています'); }, up: () => { box.fail = null; }, clean: () => { k.mails.length = 0; box.tried.length = 0; } };
 }
+type Post = Awaited<ReturnType<typeof post>>;
+/** 年齢確認の画像を送ったところまで進めた人 */
+async function waiting(k: Post, email = 'half@example.test') { const p = new k.Person(email); await p.login(); await p.req('/start/basic', k.basic()); await p.req('/start/profile', { nickname: 'あ', job: 'い' }); await p.req('/start/age', { doc_type: '在留カード', image: jpeg() }); return p; }
+const ageId = (k: Post, id: string) => k.q("SELECT id FROM age_checks WHERE user_id=? AND status='pending'", id)[0].id;
 /** 残り24時間のお知らせを、2人とも送れなかったところまで進める */
 async function unsent() { const k = await post(), c = await k.couple(); k.clean(); k.down(); k.tick(6 * k.DAY); await k.cron(); assert.equal(k.box.tried.length, 2); assert.equal(k.queue().length, 2); return { ...k, ...c }; }
 
@@ -35,7 +42,7 @@ test('M4 メール会社に断られたものは、やり直さない', async ()
 test('M5 定期処理が重なっても、同じお知らせは1回だけ', async () => {
   const k = await unsent(); k.up(); k.tick(5 * MIN); k.box.tried.length = 0; await Promise.all([k.cron(), k.cron(), k.cron()]); assert.equal(k.box.tried.length, 2);
   const j = await post(); await j.couple(); j.clean(); j.tick(6 * j.DAY); await Promise.all([j.cron(), j.cron()]); assert.equal(j.mails.filter((m) => WARN.test(m.text)).length, 2);
-  const h = await post(), p = new h.Person('half@example.test'); await p.login(); await p.req('/start/basic', h.basic()); await p.req('/start/profile', { nickname: 'あ', job: 'い' }); await p.req('/start/age', { doc_type: '在留カード', image: jpeg() });
+  const h = await post(); await waiting(h);
   h.clean(); h.tick(72 * h.HOUR); await Promise.all([h.cron(), h.cron()]); assert.equal(h.mails.filter((m) => /間に合いませんでした/.test(m.text)).length, 1);
 });
 test('M6 送った直後に落ちたら、同じ番号でもう一度頼む。メール会社の側で1回になる', async () => {
@@ -69,11 +76,28 @@ test('M11 運営への知らせもやり直す。控えられないときは、�
   const k = await post(); k.down(); await tellOperator(k.deps, '知らせ'); k.up(); k.tick(5 * MIN); await k.cron(); assert.deepEqual(k.mails.map((m) => [m.to, m.text]), [['owner@example.test', '知らせ']]);
   k.q('DROP TABLE mail_queue'); await tellOperator(k.deps, '別の知らせ'); assert.equal(k.mails.at(-1)!.text, '別の知らせ');
 });
-test('M12 メール会社には控えの番号を渡し、400番台は断られた、429と500番台は一時的と見分ける', async () => {
-  const real = globalThis.fetch, seen: Headers[] = []; let status = 200; globalThis.fetch = (async (_u: string, i: RequestInit) => { seen.push(new Headers(i.headers)); return new Response('{}', { status }); }) as typeof fetch;
+test('M12 メール会社には控えの番号を渡す。捨てるのは中身が原因で断られたものだけで、鍵の間違いや混雑はやり直す。記録には番号だけを出す', async () => {
+  const real = globalThis.fetch, log = console.error, seen: Headers[] = [], logs: string[] = []; let status = 200, name = ''; globalThis.fetch = (async (_u: string, i: RequestInit) => { seen.push(new Headers(i.headers)); return new Response(name === 'html' ? '<html>' : JSON.stringify({ name, message: 'a@example.test 文' }), { status }); }) as typeof fetch; console.error = (...x) => void logs.push(x.join(' '));
   try {
     const { mailer } = await makeDeps({ APP_SECRET: 'x'.repeat(40), MAIL_KEY: 'k', MAIL_FROM: 'no-reply@example.test' } as any), m = { id: 'n1', to: 'a@example.test', subject: '題', text: '文' };
     await mailer.send(m); await mailer.send({ ...m, id: undefined }); assert.deepEqual(seen.map((h) => h.get('idempotency-key')), ['n1', null]);
-    for (const [s, no] of [[400, true], [403, true], [422, true], [429, false], [500, false], [503, false]] as const) { status = s; await assert.rejects(mailer.send(m), (e) => (e instanceof MailRefused) === no, String(s)); }
-  } finally { globalThis.fetch = real; }
+    for (const [s, no, n = ''] of [[400, true], [413, true], [422, true], [409, true, 'invalid_idempotent_request'], [409, false, 'concurrent_idempotent_requests'], [409, false, 'html'], [401, false], [403, false], [404, false], [408, false], [429, false], [500, false], [503, false]] as const) { status = s; name = n; logs.length = 0; await assert.rejects(mailer.send(m), (e) => (e instanceof MailRefused) === no, `${s} ${n}`); assert.deepEqual(logs, [`mail status ${s}`]); }
+  } finally { globalThis.fetch = real; console.error = log; }
+});
+test('M13 年齢確認の結果を書いた直後に落ちても、お知らせは控えに残り、次の回に届く', async () => {
+  for (const [form, text] of [[{ do: 'ok', birth: '1996-04-01' }, /確認が終わりました/], [{ do: 'no', reason: AGE_REJECT[0]! }, /確認できませんでした/]] as const) {
+    const k = await post(), p = await waiting(k); k.clean(); const real = k.deps.db.prepare.bind(k.deps.db); (k.deps.db as any).prepare = (q: string) => { if (q.includes('INTO audit_log')) throw new Error('落ちた'); return real(q); };
+    assert.equal((await k.adm(`/admin/age/${ageId(k, p.id)}`, form)).status, 500); k.deps.db.prepare = real; assert.notEqual(k.user(p.id).age_status, 'pending'); assert.equal(k.queue().length, 1); await k.cron(); assert.deepEqual(k.mails.map((m) => m.to), [p.email]); assert.match(k.mails[0]!.text, text);
+  }
+});
+test('M14 送れないうちに新しい年齢確認の結果が出たら、古いお知らせは送らない。ほかのお知らせは残す', async () => {
+  const k = await post(), p = await waiting(k), other = await waiting(k, 'other@example.test'), again = () => p.req('/start/age', { doc_type: '在留カード', image: jpeg() }), no = (id: string) => k.adm(`/admin/age/${ageId(k, id)}`, { do: 'no', reason: AGE_REJECT[0]! }); k.clean(); k.down();
+  await mail(k.deps, k.user(p.id), '題', 'ほかの知らせ'); await no(other.id); await no(p.id); await again(); await k.approve(p); assert.equal(k.queue().length, 3); k.up(); k.tick(5 * MIN); await k.cron();
+  const to = (x: { email: string }) => k.mails.filter((m) => m.to === x.email).map((m) => m.text); assert.equal(to(other).length, 1); assert.equal(to(p).length, 2); assert.ok(to(p).includes('ほかの知らせ')); assert.ok(to(p).some((t) => /確認が終わりました/.test(t)));
+  // 時間切れのお知らせも、次の結果が出たら古くなる
+  const j = await post(), q = await waiting(j); j.clean(); j.down(); j.tick(72 * j.HOUR); await j.cron(); assert.equal(j.queue().filter((x) => x.user_id === q.id).length, 1); await q.req('/start/age', { doc_type: '在留カード', image: jpeg() }); await j.approve(q); j.up(); j.tick(5 * MIN); await j.cron(); const got = j.mails.filter((m) => m.to === q.email); assert.equal(got.length, 1); assert.match(got[0]!.text, /確認が終わりました/);
+});
+test('M15 次に送るものは、控えをすべて読まずに見つける', async () => {
+  const k = await post(), real = k.deps.db.prepare.bind(k.deps.db); let sql = ''; (k.deps.db as any).prepare = (q: string) => { if (q.startsWith('UPDATE mail_queue')) sql = q; return real(q); }; await sendMails(k.deps, 1);
+  assert.match(k.q('EXPLAIN QUERY PLAN ' + sql, 0, 0, null).map((r) => r.detail).join('\n'), /SEARCH q USING INDEX mail_queue_next/);
 });
