@@ -1,8 +1,8 @@
 import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
-import { userById } from '../core/auth.ts';
 import { AGE_REJECT } from '../core/config.ts';
-import { all, audit, dropFiles, mail, one, readFile, run, st, willDrop } from '../core/db.ts';
+import { randomId } from '../core/crypto.ts';
+import { all, audit, dropFiles, one, queueAge, readFile, run, sendNow, st, willDrop } from '../core/db.ts';
 import type { AppEnv } from '../core/deps.ts';
 import { dayLabel, isAdult, pick, timeLabel, validDate } from '../core/util.ts';
 import { removeMinor, suspendPerson } from '../week/match.ts';
@@ -38,10 +38,11 @@ admin.post('/age/:id', async (c) => {
     if (Number(birth.slice(0, 4)) !== a.birth_year) return back('申告した年と違います。違うときは「送り直してもらう」を選んでください。');
     if (!isAdult(birth, d.now())) { await removeMinor(d, a.person_key); await audit(d, c.get('admin'), 'age_minor', a.user_id); return back('18歳未満のため、利用を止めて、情報を消しました。'); }
   } else if (!(reason = pick(AGE_REJECT, f.reason))) return back('理由を選んでください。');
-  const ok = f.do === 'ok', done = ok ? 'approved' : 'rejected';
-  await d.db.batch([...willDrop(d, [a.file_key]), st(d, 'UPDATE age_checks SET status=?, reason=?, file_key=NULL WHERE id=?', done, reason, id), st(d, 'UPDATE users SET age_status=?, seen_at=? WHERE id=?', done, d.now(), a.user_id)]);
+  const ok = f.do === 'ok', done = ok ? 'approved' : 'rejected', note = randomId();
+  await d.db.batch([...willDrop(d, [a.file_key]), st(d, 'UPDATE age_checks SET status=?, reason=?, file_key=NULL WHERE id=?', done, reason, id), st(d, 'UPDATE users SET age_status=?, seen_at=? WHERE id=?', done, d.now(), a.user_id),
+    ...await queueAge(d, a.user_id, 'お知らせがあります', ok ? '年齢の確認が終わりました。ログインしてご利用ください。' : '年齢を確認できませんでした。ログインして、理由をご確認ください。', note)]);
   await dropFiles(d, [a.file_key]); await audit(d, c.get('admin'), 'age_' + done, a.user_id);
-  const u = await userById(d, a.user_id); if (u) await mail(d, u, 'お知らせがあります', ok ? '年齢の確認が終わりました。ログインしてご利用ください。' : '年齢を確認できませんでした。ログインして、理由をご確認ください。');
+  await sendNow(d, note);
   return c.redirect('/admin/age', 303);
 });
 admin.get('/photos', async (c) => { const list = await all<{ user_id: string; file_key: string; nickname: string }>(c.get('deps'), "SELECT f.user_id,f.file_key,p.nickname FROM photos f JOIN profiles p ON p.user_id=f.user_id WHERE f.status='pending' ORDER BY f.created_at LIMIT 20");
