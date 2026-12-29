@@ -19,7 +19,7 @@ admin.get('/', async (c) => {
   return c.html(<Adm title="はじめ" on="/admin"><div class="todo">{([['/admin/age', n!.age, '年齢確認', '72時間で画像が消えます'], ['/admin/photos', n!.photo, '写真', ''], ['/admin/reports', n!.report, '通報', '']] as const).map(([h, k, t, s]) => <a href={h} class={k ? 'has' : ''}><b>{k}</b><span>{t}<small>{s}</small></span></a>)}</div>
     <p>年齢確認を終えた会員は、女性{n!.f}人、男性{n!.m}人です。首都圏の外で待っている人は{n!.wait}人です。</p>
     <h2>マッチの行方</h2><p class="note">件数だけを、マッチした月ごとに数えています。だれのことかは記録していません。</p>
-    <div class="scroll"><table><thead><tr><th>月</th><th>マッチ</th><th>2人とも送信</th><th>「会った」</th><th>会った割合</th><th>7日で消えた</th><th>途中で終了</th></tr></thead><tbody>{[...rows].map(([m, r]) => <tr><td>{m}</td><td>{r.matched ?? 0}</td><td>{r.talked ?? 0}</td><td>{r.kept ?? 0}</td><td>{r.matched ? `${Math.round(((r.kept ?? 0) / r.matched) * 100)}%` : ''}</td><td>{r.expired ?? 0}</td><td>{r.ended ?? 0}</td></tr>)}</tbody></table></div></Adm>);
+    <div class="scroll" role="region" aria-label="マッチの行方" tabindex={0}><table><thead><tr><th>月</th><th>マッチ</th><th>2人とも送信</th><th>「会った」</th><th>会った割合</th><th>7日で消えた</th><th>途中で終了</th></tr></thead><tbody>{[...rows].map(([m, r]) => <tr><td>{m}</td><td>{r.matched ?? 0}</td><td>{r.talked ?? 0}</td><td>{r.kept ?? 0}</td><td>{r.matched ? `${Math.round(((r.kept ?? 0) / r.matched) * 100)}%` : ''}</td><td>{r.expired ?? 0}</td><td>{r.ended ?? 0}</td></tr>)}</tbody></table></div></Adm>);
 });
 admin.get('/age', async (c) => {
   const d = c.get('deps'), list = await all<{ id: string; doc_type: string; submitted_at: number; birth_year: number }>(d, "SELECT a.id,a.doc_type,a.submitted_at,u.birth_year FROM age_checks a JOIN users u ON u.id=a.user_id WHERE a.status='pending' ORDER BY a.submitted_at LIMIT 10");
