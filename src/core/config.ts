@@ -3,7 +3,7 @@ export const config = { serviceName: 'なのか', mailFromName: 'なのか' }; /
 export const LIMITS = {
   likesPerDay: 10, messageLength: 1000, messagesPerPage: 50, evidenceMessages: 300,
   codeMinutes: 10, sessionDays: 14, ageImageHours: 72, ageImageBytes: 600_000, photoBytes: 300_000,
-  reportDays: 90, suspendedDays: 90, abandonedDays: 30, personKeyDays: 365, mailsPerRun: 20,
+  reportDays: 90, suspendedDays: 90, abandonedDays: 30, personKeyDays: 365, mailsPerRun: 20, mailHours: 24,
 };
 /** 登録できる地域。広げるときは、ここに足すだけでよい */
 export const OPEN_AREAS: readonly string[] = ['東京都', '神奈川県', '埼玉県', '千葉県'];
