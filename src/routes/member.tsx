@@ -119,7 +119,7 @@ member.get('/start/age', async (c) => {
   return c.html(<Page title="年齢確認"><Head title="年齢確認" /><main class="pad"><Prog on={2} />
     <Flash text={last?.status === 'rejected' ? `確認できませんでした。${last.reason}。もう一度送ってください。` : last?.status === 'expired' ? '時間内に確認できませんでした。もう一度送ってください。' : null} bad />
     <p>18歳以上であることを、運営が書類の画像で確かめます。18歳未満の方は利用できません。</p>
-    <div class="docguide"><div><h3>見えるようにする</h3><ul><li>生年月日</li><li>書類の名前</li><li>発行元</li></ul></div><div><h3>黒く塗る</h3><ul><li>氏名、住所</li><li>顔写真</li><li>番号</li></ul></div></div>
+    <div class="docguide"><div><h2>見えるようにする</h2><ul><li>生年月日</li><li>書類の名前</li><li>発行元</li></ul></div><div><h2>黒く塗る</h2><ul><li>氏名、住所</li><li>顔写真</li><li>番号</li></ul></div></div>
     <form class="form" data-mask="/start/age"><label for="doc_type">書類の種類</label><Options name="doc_type" all={DOC_TYPES} />
       <label class="btn line filebtn" for="doc_file"><Icon n="camera" />画像を選ぶ<input type="file" id="doc_file" name="doc_file" accept="image/jpeg,image/png,image/webp" /></label>
       <div class="maskbox" hidden><p class="note">隠すところを指でなぞると、黒く塗れます。塗る前の画像は送りません。</p><canvas></canvas><button type="button" class="btn line small" data-undo>1つ戻す</button></div>
