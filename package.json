@@ -10,7 +10,8 @@
     "test": "node scripts/run-tests.mjs",
     "build": "node scripts/build-assets.mjs",
     "dev": "npm run build && node scripts/dev.mjs",
-    "test:worker": "node scripts/test-worker.mjs"
+    "test:worker": "node scripts/test-worker.mjs",
+    "test:browser": "node scripts/test-browser.mjs"
   },
   "dependencies": {
     "hono": "^5.0.6"
@@ -18,11 +19,13 @@
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261225.1",
     "@types/node": "^26.6.12",
+    "axe-core": "^4.14.1",
     "esbuild": "^0.28.2",
+    "miniflare": "5.20261217.1",
+    "puppeteer-core": "^26.3.0",
     "sql.js": "^1.17.0",
     "typescript": "^7.1.2",
-    "wrangler": "^4.177.0",
-    "miniflare": "5.20261217.1"
+    "wrangler": "^4.177.0"
   },
   "engines": {
     "node": ">=22.13"
