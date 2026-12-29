@@ -13,6 +13,8 @@ export interface Deps {
   operator: string | null;
   /** 運営者なら記録に残す名前、違えば null */
   admin(c: Context): Promise<string | null>;
+  /** ログインの前に、人が操作しているかを確かめる仕組み。設定がなければ使わない */
+  human?: { siteKey: string; check(c: Context, token: string): Promise<boolean> };
   /** サーバーの時計。7日の期限は、必ずこれで数える */
   now(): number;
 }
