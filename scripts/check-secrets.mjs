@@ -17,7 +17,7 @@ const OK = /^(?:noreply@(?:anthropic|github)\.com|(?:\d+\+)?[\w-]+(?:\[bot\])?@u
 const BOT_SIGN = /^Signed-off-by: dependabot\[bot\] <support@github\.com>$/gm;
 const log = execFileSync('git', ['log', '-z', '--format=%h%n%ae%n%ce%n%an%n%cn%n%B', ...(range ? ['--end-of-options', range] : ['HEAD', '--not', '--remotes'])], { encoding: 'utf8' }).split('\0').filter(Boolean);
 for (const c of log) {
-  const [id, author, committer, ...rest] = c.split('\n'), written = rest.join('\n').replace(BOT_SIGN, '').match(/[^\s<>()"',:;]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}(?![\w-])/gi) ?? [];
+  const [id, author, committer, ...rest] = c.split('\n'), written = rest.join('\n').replace(BOT_SIGN, '').match(/[^\s<>()"',:;]+@[\w-]+(?:\.[\w-]+)*\.[a-z][\w-]*/gi) ?? [];
   if (![author, committer, ...written].every((x) => OK.test(x))) { console.error(`${id} のコミットに、公開してよいと決めていないアドレスがあります`); bad++; }
 }
 if (bad) process.exit(1);
