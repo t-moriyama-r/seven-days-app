@@ -1,5 +1,6 @@
+import { HOUR, LIMITS } from './config.ts';
 import { randomId, type Bytes } from './crypto.ts';
-import type { Deps } from './deps.ts';
+import { MailRefused, type Deps } from './deps.ts';
 type P = (string | number | null)[];
 export const st = (d: Deps, sql: string, ...p: P) => d.db.prepare(sql).bind(...p);
 export const one = <T>(d: Deps, sql: string, ...p: P) => st(d, sql, ...p).first<T>();
@@ -34,12 +35,49 @@ export async function dropFiles(d: Deps, keys: string[]): Promise<void> {
   try { await d.files.delete(keys); await d.db.batch(keys.map((k) => st(d, 'DELETE FROM file_drafts WHERE k=?', k))); } catch { console.error('file delete failed'); }
 }
 export async function readFile(d: Deps, key: string): Promise<Bytes | null> { const b = await d.files.get(key); return b ? d.keys.openBytes(key, b) : null; }
-/** 運営への知らせ。中身は書かず、画面で確かめてもらう */
-export async function tellOperator(d: Deps, text: string): Promise<void> {
-  if (d.operator) try { await d.mailer.send({ to: d.operator, subject: '運営へのお知らせ', text }); } catch { console.error('mail failed'); }
+
+// ---- お知らせのメール ----
+export const sealMail = (d: Deps, subject: string, text: string) => d.keys.seal('mail', JSON.stringify([subject, text]));
+/** お知らせを控える文。宛先と短い文だけで、相手の名前や会話は書かない。ほかの変更と同じまとまりで書けば、途中で落ちても知らせ忘れない。userId が null なら運営あて。when は控える条件で、値は ?6 から */
+export const queueMail = async (d: Deps, userId: string | null, subject: string, text: string, id = randomId(), kind: 'age' | null = null, when = '1', ...p: P) => st(d, `INSERT INTO mail_queue (id,user_id,body_enc,next_at,created_at,kind) SELECT ?1,?2,?3,?4,?4,?5 WHERE ${when}`, id, userId, await sealMail(d, subject, text), d.now(), kind, ...p);
+/** 年齢確認のお知らせを控える文。控えたら、同じ人の古い年齢確認のお知らせは消す */
+export const queueAge = async (d: Deps, userId: string, subject: string, text: string, id = randomId(), when = '1', ...p: P) => [
+  await queueMail(d, userId, subject, text, id, 'age', when, ...p),
+  st(d, "DELETE FROM mail_queue WHERE user_id=?1 AND kind='age' AND id<>?2 AND EXISTS (SELECT 1 FROM mail_queue WHERE id=?2)", userId, id),
+];
+interface Queued { id: string; user_id: string | null; body_enc: string; email_enc: string | null }
+/** 控えたお知らせを、多くても max 件送る。送る前に次に試す時刻(5分後から、長くて1時間後)を書くので、同時に動いても同じものは送らない。
+ *  送った直後に落ちると、届かないより2回になる方を選んで、もう一度送る。そのときも id が同じなので、メール会社の側で1回になる */
+export async function sendMails(d: Deps, max: number, id: string | null = null): Promise<void> {
+  let done: D1PreparedStatement[] = [];
+  for (let n = 0; n < max; n++) {
+    const now = d.now(), next = st(d, `UPDATE mail_queue SET tries=tries+1, next_at=?1+60000*MIN(60, 5<<tries) WHERE id=(
+      SELECT q.id FROM mail_queue q LEFT JOIN users u ON u.id=q.user_id LEFT JOIN matches m ON m.id=q.match_id
+      WHERE q.next_at<=?1 AND q.created_at>?2 AND (?3 IS NULL OR q.id=?3) AND (q.user_id IS NULL OR u.status='active') AND (q.match_id IS NULL OR (m.ended_at IS NULL AND m.expires_at>?1))
+      ORDER BY q.next_at LIMIT 1) RETURNING id, user_id, body_enc, (SELECT email_enc FROM users WHERE id=user_id) AS email_enc`, now, now - LIMITS.mailHours * HOUR, id);
+    const m = (await d.db.batch<Queued>([...done, next])).at(-1)!.results[0]; if (!m) return;
+    done = (await sendOne(d, m)) ? [st(d, 'DELETE FROM mail_queue WHERE id=?', m.id)] : [];
+  }
+  if (done.length) await d.db.batch(done);
 }
-/** 宛先と短い文だけを送る。相手の名前や会話は書かない */
-export async function mail(d: Deps, u: { id: string; email_enc: string | null }, subject: string, text: string): Promise<void> {
-  if (!u.email_enc) return;
-  try { await d.mailer.send({ to: await d.keys.open('email:' + u.id, u.email_enc), subject, text }); } catch { console.error('mail failed'); }
+/** 返す値は、もう試さなくてよいか */
+async function sendOne(d: Deps, m: Queued): Promise<boolean> {
+  try {
+    const to = m.user_id ? await d.keys.open('email:' + m.user_id, m.email_enc!) : d.operator, [subject, text] = JSON.parse(await d.keys.open('mail', m.body_enc)) as [string, string];
+    if (to) await d.mailer.send({ id: m.id, to, subject, text });
+    return true;
+  } catch (e) { const refused = e instanceof MailRefused; console.error(refused ? 'mail refused' : 'mail failed'); return refused; }
+}
+/** 控えた1件を、すぐに送ってみる。だめでも控えが残るので、定期処理がまた試す */
+export async function sendNow(d: Deps, id: string): Promise<void> { try { await sendMails(d, 1, id); } catch { console.error('mail failed'); } }
+export const OPERATOR_SUBJECT = '運営へのお知らせ';
+/** 運営への知らせ。中身は書かず、画面で確かめてもらう。表がこわれていても知らせられるように、控えられなければそのまま送る */
+export async function tellOperator(d: Deps, text: string): Promise<void> {
+  if (!d.operator) return; const id = randomId();
+  try { await (await queueMail(d, null, OPERATOR_SUBJECT, text, id)).run(); } catch {
+    console.error('mail queue failed');
+    try { await d.mailer.send({ to: d.operator, subject: OPERATOR_SUBJECT, text }); } catch { console.error('mail failed'); }
+    return;
+  }
+  await sendNow(d, id);
 }
