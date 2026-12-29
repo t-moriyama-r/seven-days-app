@@ -37,7 +37,7 @@ class Browser {
 const jpeg = () => { const b = new Uint8Array(400); b.set([0xff, 0xd8, 0xff, 0xdb, 0, 4, 0, 0, 0xff, 0xda, 0, 2]); b.set([0xff, 0xd9], 398); return new File([b], 'a.jpg', { type: 'image/jpeg' }); };
 const admin = async (path, form) => new Browser('').req(path, form, { 'Cf-Access-Jwt-Assertion': await jwt() });
 async function person(name, gender, email) {
-  const p = new Browser(email); assert.equal((await p.login()).to, '/home'); await p.req('/start/basic', { gender, birth_year: '1996', area: '東京都', single: '1', adult: '1', terms: '1', keep: '1' }); await p.req('/start/profile', { nickname: name, job: '会社員', about: '' });
+  const p = new Browser(email); assert.equal((await p.login()).to, '/home'); const terms = (await p.req('/start/basic')).text.match(/name="terms" value="(\d+)"/)[1]; await p.req('/start/basic', { gender, birth_year: '1996', area: '東京都', single: '1', adult: '1', terms, keep: '1', check: '1' }); await p.req('/start/profile', { nickname: name, job: '会社員', about: '' });
   await p.req('/start/age', { doc_type: '運転免許証', image: jpeg() }); const a = await db.prepare("SELECT id,user_id FROM age_checks WHERE status='pending'").first(); p.id = a.user_id;
   assert.equal((await admin(`/admin/age/${a.id}/image`)).status, 200); assert.equal((await admin(`/admin/age/${a.id}`, { do: 'ok', birth: '1996-04-01' })).to, '/admin/age'); assert.equal((await p.req('/home')).to, '/search'); return p;
 }

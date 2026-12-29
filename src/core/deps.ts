@@ -1,7 +1,10 @@
 import type { Context } from 'hono';
 import type { Bytes, Keys } from './crypto.ts';
 export interface FileStore { put(key: string, bytes: Bytes, ttlSec?: number): Promise<void>; get(key: string): Promise<Bytes | null>; delete(keys: string[]): Promise<void> }
-export interface Mail { to: string; subject: string; text: string }
+/** id が同じものは、2回頼んでも1回だけ届く */
+export interface Mail { id?: string; to: string; subject: string; text: string }
+/** 中身が原因で、メール会社に断られた。やり直しても変わらない */
+export class MailRefused extends Error {}
 export interface Deps {
   db: D1Database; files: FileStore; keys: Keys;
   mailer: { send(mail: Mail): Promise<void> };
@@ -20,7 +23,7 @@ export interface Deps {
 }
 export interface User {
   id: string; person_key: string; email_hash: string | null; email_enc: string | null; gender: 'f' | 'm' | null; birth_year: number | null; area: string | null;
-  status: 'active' | 'suspended' | 'left'; age_status: 'none' | 'pending' | 'approved' | 'rejected'; likes_seen_at: number;
+  status: 'active' | 'suspended' | 'left'; age_status: 'none' | 'pending' | 'approved' | 'rejected'; likes_seen_at: number; agreed_terms: number;
   nickname: string | null; // profiles から
 }
 export type AppEnv = { Variables: { deps: Deps; user: User; admin: string } };

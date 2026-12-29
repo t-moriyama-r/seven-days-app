@@ -2,7 +2,7 @@ import type { Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { config, LIMITS } from './core/config.ts';
 import { Keys, unb64 } from './core/crypto.ts';
-import type { Deps, FileStore } from './core/deps.ts';
+import { MailRefused, type Deps, type FileStore } from './core/deps.ts';
 
 // Cloudflare とのつなぎ。アプリの決まりは、ここには書かない
 export interface Env {
@@ -26,8 +26,12 @@ export async function makeDeps(env: Env, now = () => Date.now()): Promise<Deps> 
     db: env.DB, files: kv(env.FILES), keys: await keys.value, now, operator: env.OPERATOR_EMAIL ?? null,
     mailer: { send: async (m) => {
       if (!env.MAIL_KEY || !env.MAIL_FROM) throw new Error('メールの設定がありません');
-      const r = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${env.MAIL_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ from: `${config.mailFromName} <${env.MAIL_FROM}>`, to: [m.to], subject: m.subject, text: m.text }) });
-      if (!r.ok) throw new Error(`メールを送れませんでした(${r.status})`);
+      const r = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${env.MAIL_KEY}`, 'Content-Type': 'application/json', ...(m.id ? { 'Idempotency-Key': m.id } : {}) }, signal: AbortSignal.timeout(10_000), body: JSON.stringify({ from: `${config.mailFromName} <${env.MAIL_FROM}>`, to: [m.to], subject: m.subject, text: m.text }) });
+      if (r.ok) return;
+      console.error(`mail status ${r.status}`); // 401や403は、鍵か設定の間違い。アドレスと文は書かない
+      // 捨てるのは、中身が原因で断られたものだけ。鍵の間違いや混雑は、あとで送れるのでやり直す
+      const refused = [400, 413, 422].includes(r.status) || (r.status === 409 && ((await r.json().catch(() => null)) as { name?: string } | null)?.name === 'invalid_idempotent_request');
+      throw new (refused ? MailRefused : Error)(`メールを送れませんでした(${r.status})`);
     } },
     session: { read: (c) => getCookie(c, COOKIE), write: (c, t) => setCookie(c, COOKIE, t, { ...OPT, maxAge: LIMITS.sessionDays * 86400 }), clear: (c) => void deleteCookie(c, COOKIE, OPT) },
     client: (c) => c.req.header('CF-Connecting-IP') ?? 'unknown',

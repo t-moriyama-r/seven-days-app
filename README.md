@@ -26,6 +26,8 @@ npm run dev
 
 `npm run dev` は、手元のパソコンだけでアプリを動かします。確認コードのメールは送られず、コマンドの画面に出ます。
 
+`npm test` は、架空の会員5,000人とマッチ2万件を入れて、画面ごとに読む行の数も測ります。`SCALE=4 npm test` とすると、4倍の人数で測れます。
+
 試作版は、`npm run build:demo` のあとに `dist-demo/index.html` をブラウザーで開くと動きます。登場する人はすべて架空です。時計を進めて、マッチが消えるところを試せます。
 
 ## 中身
@@ -38,9 +40,14 @@ npm run dev
 | `src/routes/` | 画面。`public.tsx`、`member.tsx`、`admin.tsx` |
 | `migrations/` | データベースの表 |
 | `demo/` | ブラウザーの中だけで動かす試作版 |
+| `scripts/` | 組み立て、検査、手元で動かす道具。`restore.mjs` と `closed.ts` は、控えから戻すときに使う |
 | `test/` | 時計を進めて確かめるテストと、Chromeで開いて確かめるテスト。番号は [設計](docs/design.md) と対応する |
 
+データの控えと戻し方は [docs/backup.md](docs/backup.md) にあります。`npm run test:restore` で、手元で最後まで確かめられます。
+
 登録できる地域は `src/core/config.ts` の `OPEN_AREAS` で決めています。規約とプライバシーポリシーに出す運営者名、連絡先、施行日は、同じファイルの `LEGAL` に入れます。本文は `src/views/legal.tsx` にあります。
+
+利用規約かプライバシーポリシーの中身を変えたら、`src/core/terms.ts` に変わったところを1行足します。足すと、会員が次に開いたときに同意の画面が出ます。
 
 ## ブランチ
 
