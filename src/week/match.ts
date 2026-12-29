@@ -2,7 +2,7 @@ import { DAY, LIMITS } from '../core/config.ts';
 import { randomId } from '../core/crypto.ts';
 import { all, dropFiles, dropped, one, rateLimit, run, st, tellOperator, willDropOf } from '../core/db.ts';
 import type { Deps, User } from '../core/deps.ts';
-import { keepApart, type Card } from '../core/people.ts';
+import { FROM, keepApart, type Card } from '../core/people.ts';
 import { jstDay } from '../core/util.ts';
 import { alive, endedAt, KEEP_MS, MATCH_MS } from './rules.ts';
 
@@ -107,10 +107,11 @@ export async function leave(d: Deps, id: string, waitlistToo = true): Promise<vo
   ]);
   await dropFiles(d, dropped(r[0]));
 }
-/** 運営が止める。退会と登録し直しで逃げられないよう、同じアドレスのいまの登録もすべて止める */
+/** 運営が止める。退会と登録し直しで逃げられないよう、同じアドレスのいまの登録もすべて止める。
+ *  登録し直しを断る印を先に書いてから、使用中の登録を探す。同時に停止が解かれても、解いたあとの登録を見つけて止めるので、印だけが残ることはない */
 export async function suspendPerson(d: Deps, key: string): Promise<void> {
-  for (const u of await all<{ id: string }>(d, "SELECT id FROM users WHERE person_key=? AND status='active'", key)) await suspend(d, u.id);
   await run(d, 'INSERT OR REPLACE INTO banned (person_key,until) VALUES (?,?)', key, d.now() + LIMITS.personKeyDays * DAY);
+  for (const u of await all<{ id: string }>(d, "SELECT id FROM users WHERE person_key=? AND status='active'", key)) await suspend(d, u.id);
 }
 /** 18歳未満と分かった人。止めたうえで、情報もすぐに消す */
 export async function removeMinor(d: Deps, key: string): Promise<void> {
@@ -124,6 +125,31 @@ export async function suspend(d: Deps, id: string): Promise<void> {
     st(d, "UPDATE users SET status='suspended', suspended_at=?2 WHERE id=?1 AND status='active'", id, d.now()),
     st(d, 'INSERT OR REPLACE INTO banned (person_key,until) SELECT person_key,?2 FROM users WHERE id=?1', id, d.now() + LIMITS.personKeyDays * DAY),
   ]);
+}
+/** 18歳未満と分かった人を止める。先に印を付けるので、途中で失敗しても、同時に操作されても、停止は解けない */
+export async function stopMinor(d: Deps, key: string): Promise<void> { await run(d, 'UPDATE users SET minor_at=? WHERE person_key=?', d.now(), key); await removeMinor(d, key); }
+
+// ---- 停止を解く ----
+/** 停止を解ける人。18歳未満として止めた人と、情報を消す期限を過ぎた人は入らない。?1 は期限の長さだけ前の時刻 */
+const LIFTABLE = "u.status='suspended' AND u.minor_at IS NULL AND u.suspended_at>?1";
+const liftSince = (d: Deps) => d.now() - LIMITS.suspendedDays * DAY;
+export interface Stopped { id: string; nickname: string | null; suspended_at: number; category: string | null }
+const STOPPED = `SELECT u.id, p.nickname, u.suspended_at, (SELECT r.category FROM reports r WHERE r.target_key=u.person_key AND r.action='利用を止めた' AND r.closed_at>=u.suspended_at ORDER BY r.closed_at LIMIT 1) AS category ${FROM} WHERE ${LIFTABLE}`;
+export const stoppedMembers = (d: Deps, limit: number, skip: number) => all<Stopped>(d, `${STOPPED} ORDER BY u.suspended_at DESC, u.id LIMIT ?2 OFFSET ?3`, liftSince(d), limit, skip);
+export const stoppedMember = (d: Deps, id: string) => one<Stopped>(d, `${STOPPED} AND u.id=?2`, liftSince(d), id);
+/** 情報が消えるまでの日数 */
+export const daysLeft = (m: Stopped, now: number) => Math.ceil((m.suspended_at + LIMITS.suspendedDays * DAY - now) / DAY);
+/** その会員への通報の数。open は、まだ確かめていないもの */
+export const reportsOn = async (d: Deps, id: string) => (await one<{ n: number; open: number }>(d, "SELECT COUNT(*) AS n, COALESCE(SUM(status='open'),0) AS open FROM reports WHERE target_key=(SELECT person_key FROM users WHERE id=?)", id))!;
+/** 停止を解く。記録も同じまとまりで書く。終わったマッチは戻さず、二度と出さない印(pairs)も残す */
+export async function restore(d: Deps, id: string, actor: string, why: string): Promise<boolean> {
+  const since = liftSince(d), who = `u.id=?2 AND ${LIFTABLE}`;
+  const r = await d.db.batch([
+    st(d, `INSERT INTO audit_log (actor,action,target,at,note) SELECT ?3,'member_restore',u.id,?4,?5 FROM users u WHERE ${who}`, since, id, actor, d.now(), why),
+    st(d, `DELETE FROM banned WHERE person_key=(SELECT u.person_key FROM users u WHERE ${who})`, since, id),
+    st(d, `UPDATE users AS u SET status='active', suspended_at=NULL, seen_at=?3 WHERE ${who}`, since, id, d.now()), // 登録の途中だった人が、すぐに消えないようにする
+  ]);
+  return r[2]!.meta.changes === 1;
 }
 
 // ---- 終わったマッチと通報 ----
