@@ -121,3 +121,4 @@ test('A28 片付けの1つが失敗しても、ほかは進み、運営に知ら
   const k = await kit(), { a } = await k.couple(); await a.req('/logout', {}); await a.login(); k.tick(20 * k.DAY); const real = k.deps.db.prepare.bind(k.deps.db); (k.deps.db as any).prepare = (q: string) => { if (q.includes("end_reason='expired'")) throw new Error('こわれた'); return real(q); };
   k.mails.length = 0; await assert.rejects(k.cron(), /settle/); await assert.rejects(k.cron(), /settle/); assert.equal(k.q('SELECT * FROM sessions').length, 0); assert.equal(k.mails.filter((m) => /失敗/.test(m.text)).length, 1);
 });
+test('A29 いいねを送った人は、さがすに出てこない', async () => { const k = await kit(), a = await k.person('女性'), b = await k.person('男性', 'けんた'); assert.match((await a.req('/search')).text, /けんた/); await a.req(`/u/${b.id}/like`, { from: '/search' }); assert.doesNotMatch((await a.req('/search')).text, /けんた/); });
