@@ -1,5 +1,5 @@
 import css from '../public/app.css';
-import schema from '../migrations/0001_init.sql';
+import schema from 'migrations:all';
 import { d1, MemoryFiles, type Engine } from '../dev/db-shim.ts';
 import { createApp } from '../src/app.tsx';
 import { start } from '../src/client/index.ts';
