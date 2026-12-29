@@ -31,6 +31,8 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run test:worker
+      # 日本語の文字の形がないと、画像の字が空白になり、はみ出しも本物の幅で確かめられない
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends fonts-noto-cjk
       - run: npm run test:browser
         env:
           CHROME_PATH: /usr/bin/google-chrome
