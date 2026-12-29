@@ -5,6 +5,7 @@ import { config, OPEN_AREAS } from '../core/config.ts';
 import { rateLimit } from '../core/db.ts';
 import type { AppEnv, C } from '../core/deps.ts';
 import { normalizeEmail } from '../core/util.ts';
+import { Privacy, Terms } from '../views/legal.tsx';
 import { Flash, Head, Page } from '../views/ui.tsx';
 
 export const pub = new Hono<AppEnv>();
@@ -32,7 +33,7 @@ const Login = (c: C, p: { email?: string; ticket?: string; error?: string }, sta
         <button class="btn wide">進む</button></form>
     ) : (
       <form class="form" method="post" action="/login"><label for="email">メールアドレス</label><input id="email" name="email" type="email" autocomplete="email" value={p.email ?? ''} required />
-        <p class="note">届いた6桁のコードを入力します。パスワードはありません。</p>{c.get('deps').human ? <><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script><div class="cf-turnstile" data-sitekey={c.get('deps').human!.siteKey} data-language="ja"></div></> : null}<button class="btn wide">確認コードを送る</button></form>
+        <p class="note">届いた6桁のコードを入力します。パスワードはありません。</p><p class="note">メールアドレスは、確認コードとお知らせを送るためと、同じ人の登録し直しを見分けるために使います。くわしくは<a href="/privacy">プライバシーポリシー</a>をご覧ください。</p>{c.get('deps').human ? <><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script><div class="cf-turnstile" data-sitekey={c.get('deps').human!.siteKey} data-language="ja"></div></> : null}<button class="btn wide">確認コードを送る</button></form>
     )}
   </main></Page>, status);
 pub.get('/login', (c) => Login(c, {}));
@@ -54,14 +55,5 @@ pub.post('/login/verify', async (c) => {
   return c.redirect('/home', 303);
 });
 const Doc = (c: C, title: string, body: Child) => c.html(<Page title={title}><Head title={title} back="/" /><main class="pad doc"><p class="flash">公開前の下書きです。公開の前に専門家の確認を受けます。</p>{body}</main></Page>);
-pub.get('/terms', (c) => Doc(c, '利用規約', <ul>
-  <li>18歳以上の独身の方だけが利用できます。</li><li>マッチは、できた時刻からちょうど7日で消えます。延長も復元もできません。</li><li>2人とも「会った」を押したチャットは、どちらかが終えるまで残ります。</li>
-  <li>お金と引きかえに会う話、勧誘、営業、18歳未満に関わる内容は禁止です。</li><li>違反があれば利用を止めます。</li></ul>));
-pub.get('/privacy', (c) => Doc(c, 'プライバシーポリシー', <ul>
-  <li>氏名、住所、電話番号、位置情報は受け取りません。</li><li>書類の画像は、年齢を確かめたらすぐに消します。長くても72時間で消します。</li>
-  <li>消えたマッチの会話は、会ったあとの被害の通報に備えて、暗号化して30日残します。運営が読めるのは、通報に添えられた会話だけです。30日たつと完全に消します。通報に添えられた会話は、対応が終わってから90日で消します。</li>
-  <li>退会すると、メールアドレス、生まれた年、プロフィール、写真はすぐに消えます。会話と、マッチした相手の一覧に出るニックネームは、通報に備えて30日残します。同じ相手にまた出ないように、元のアドレスに戻せない照合用の値だけを1年残します。1年以内に同じアドレスで登録し直すと、使っている間は残します。</li>
-  <li>運営が利用を止めた会員の情報は、90日で消します。18歳未満と分かったときは、退会と同じように、すぐに消します。同じアドレスで登録し直せないように、照合用の値だけを1年残します。</li>
-  <li>首都圏の外で待つ方は、地域とメールアドレスだけを受け取り、開いたことを知らせるためだけに使います。同じアドレスで登録するか退会すると消えます。</li>
-  <li>通報の記録には、相手のニックネームも残ります。対応が終わってから90日で消します。</li>
-  <li>登録の途中で30日使わなかったときは、入力した情報を消します。</li></ul>));
+pub.get('/terms', (c) => Doc(c, '利用規約', <Terms />));
+pub.get('/privacy', (c) => Doc(c, 'プライバシーポリシー', <Privacy />));
