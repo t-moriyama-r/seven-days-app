@@ -10,6 +10,7 @@
     "test": "node scripts/run-tests.mjs",
     "build": "node scripts/build-assets.mjs",
     "dev": "npm run build && node scripts/dev.mjs",
+    "test:restore": "NODE_OPTIONS=--test-name-pattern=^R node scripts/run-tests.mjs",
     "test:worker": "node scripts/test-worker.mjs"
   },
   "dependencies": {
