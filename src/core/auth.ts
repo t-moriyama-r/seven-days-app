@@ -6,11 +6,11 @@ import { keepApart } from './people.ts';
 const USER = 'SELECT u.*, p.nickname FROM users u LEFT JOIN profiles p ON p.user_id=u.id';
 export const userById = (d: Deps, id: string) => one<User>(d, `${USER} WHERE u.id=?`, id);
 
-/** 返す値は、コードを頼んだ画面の印。コードは画面ごとに持つので、ほかの人が頼んでも、番号を試しても、本人のコードは使える */
-export async function issueCode(d: Deps, email: string): Promise<string> {
-  const h = await d.keys.hash('email', email), code = randomDigits(6), ticket = randomId();
-  await run(d, `INSERT INTO login_codes (email_hash,code_hash,ticket_hash,expires_at) VALUES (?,?,?,?)`, h, await d.keys.hash('code', h + code), await d.keys.hash('ticket', ticket), d.now() + LIMITS.codeMinutes * 60000);
-  await d.mailer.send({ to: email, subject: '確認コードのお知らせ', text: `確認コード: ${code}\n\n${LIMITS.codeMinutes}分以内に、開いている画面へ入力してください。\n心当たりがない場合は、このメールを消してください。` });
+/** 返す値は、コードを頼んだ画面の印。送れなければ null(やり直さず、画面で知らせる)。コードは画面ごとに持つので、ほかの人が頼んでも、番号を試しても、本人のコードは使える */
+export async function issueCode(d: Deps, email: string): Promise<string | null> {
+  const h = await d.keys.hash('email', email), code = randomDigits(6), ticket = randomId(), t = await d.keys.hash('ticket', ticket);
+  await run(d, `INSERT INTO login_codes (email_hash,code_hash,ticket_hash,expires_at) VALUES (?,?,?,?)`, h, await d.keys.hash('code', h + code), t, d.now() + LIMITS.codeMinutes * 60000);
+  try { await d.mailer.send({ to: email, subject: '確認コードのお知らせ', text: `確認コード: ${code}\n\n${LIMITS.codeMinutes}分以内に、開いている画面へ入力してください。\n心当たりがない場合は、このメールを消してください。` }); } catch { console.error('mail failed'); await run(d, 'DELETE FROM login_codes WHERE ticket_hash=?', t); return null; }
   return ticket;
 }
 export async function verifyCode(d: Deps, email: string, code: string, ticket: string): Promise<User | string> {
