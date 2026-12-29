@@ -11,5 +11,10 @@ const SKIP = /^package-lock\.json$|\.(?:png|jpe?g|ico|woff2?)$/;
 let bad = 0;
 for (const f of execFileSync('git', ['ls-files', '-co', '--exclude-standard'], { encoding: 'utf8' }).split('\n').filter((x) => x && !SKIP.test(x)))
   readFileSync(f, 'utf8').split('\n').forEach((line, i) => { for (const [name, re] of RULES) if (re.test(line)) { console.error(`${f}:${i + 1} ${name}らしいものがあります`); bad++; } });
+// コミットの作者と取り込んだ人のアドレスも、公開のリポジトリでは誰でも読める。アドレスそのものは記録に出さない
+const OK = /^(?:noreply@(?:anthropic|github)\.com|(?:\d+\+)?[\w-]+(?:\[bot\])?@users\.noreply\.github\.com)$/, range = process.env.CHECK_RANGE;
+for (const line of execFileSync('git', ['log', '--format=%h %ae %ce', ...(range ? [range] : ['HEAD', '--not', '--remotes'])], { encoding: 'utf8' }).split('\n').filter(Boolean)) {
+  const [id, ...who] = line.split(' '); if (!who.every((x) => OK.test(x))) { console.error(`${id} のコミットに、公開してよいと決めていないアドレスがあります`); bad++; }
+}
 if (bad) process.exit(1);
 console.log('鍵や個人の情報は見つかりませんでした');
