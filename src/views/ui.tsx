@@ -41,8 +41,8 @@ export const Ring = ({ left, children }: { left: number | null; children?: Child
 );
 export const PersonBody = ({ c, now }: { c: Card; now: number }) => <><b>{c.nickname} {ageOf(c.birth_year, now)}</b><span>{c.area} {c.job}</span>{c.about ? <span class="ab">{c.about}</span> : null}</>;
 export const Options = ({ name, all, value, empty }: { name: string; all: readonly string[]; value?: string | null; empty?: string }) => (
-  <select name={name} id={name} required><option value="">{empty ?? '選んでください'}</option>{all.map((x) => <option value={x} selected={x === value}>{x}</option>)}</select>
+  <select name={name} id={name} aria-label={empty} required><option value="">{empty ?? '選んでください'}</option>{all.map((x) => <option value={x} selected={x === value}>{x}</option>)}</select>
 );
-export const Empty = ({ title, children }: { title: string; children?: Child }) => <div class="empty"><p><strong>{title}</strong></p>{children}</div>;
+export const Empty = ({ title, top, children }: { title: string; top?: boolean; children?: Child }) => <div class="empty">{top ? <h1>{title}</h1> : <p><strong>{title}</strong></p>}{children}</div>;
 export const LinkRow = ({ href, label, note }: { href: string; label: string; note?: Child }) => <a class="lrow" href={href}><span>{label}</span><small>{note}</small><Icon n="next" /></a>;
 export const Prog = ({ on }: { on: number }) => <ol class="prog">{['基本', 'プロフィール', '年齢確認'].map((t, i) => <li class={i < on ? 'done' : i === on ? 'on' : ''}>{t}</li>)}</ol>;
