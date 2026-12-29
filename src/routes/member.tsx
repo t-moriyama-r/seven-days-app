@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import type { Child } from 'hono/jsx';
 import { sessionUser, stageOf } from '../core/auth.ts';
 import { ageOf, cleanJpeg, dayLabel, jstDay, pick, timeLabel } from '../core/util.ts';
 import { DAY, DOC_TYPES, LIMITS, OPEN_AREAS, OTHER_AREAS, OUTSIDE, REPORT } from '../core/config.ts';
@@ -15,15 +16,17 @@ export const member = new Hono<AppEnv>();
 const go = (c: C, to: string) => c.redirect(to, 303);
 const text = (v: unknown, max: number) => String(v ?? '').replace(/\r\n?/g, '\n').trim().slice(0, max);
 const gone = (c: C, title = '見つかりません', body = '終わったか、表示できない相手です。') => c.html(<Page title={title}><Head title={title} back="/talk" /><main class="pad"><Empty title={title}><p>{body}</p><a class="btn line" href="/talk">チャットの一覧へ</a></Empty></main></Page>, 404);
-/** 登録のあとに規約が変わり、まだ同意し直していない人か */
-const mustAgree = (u: User) => stageOf(u) !== 'basic' && u.agreed_terms < TERMS;
+/** 登録のあとに規約が変わり、まだ同意し直していない人か。番号が読めないときも、同意していないものとして止める */
+const mustAgree = (u: User) => stageOf(u) !== 'basic' && !(u.agreed_terms >= TERMS);
+/** 同意し直す前でも使えるところ。通報、ブロック、マッチを終えること */
+const SAFETY = /^\/(ended|report\/[^/]+|u\/[^/]+\/report|talk\/[^/]+\/end)$/;
 member.use('*', async (c, next) => {
   const u = await sessionUser(c.get('deps'), c.get('deps').session.read(c));
   if (!u) return go(c, '/login');
   c.set('user', u);
   const stage = stageOf(u), path = c.req.path;
   if (/^\/(agree|logout|me\/leave)$/.test(path)) return next();
-  if (mustAgree(u)) return askAgain(c);
+  if (mustAgree(u) && !(stage === 'ready' && SAFETY.test(path))) return askAgain(c);
   // 年齢の確認が済むまでは、登録の続きと退会だけを使える
   if (stage !== 'ready' && !/^\/(home|start\/)/.test(path)) return go(c, '/home');
   return next();
@@ -39,11 +42,11 @@ async function badges(d: Deps, u: User) {
 // ---- 規約の同意 ----
 const Consents = () => <>
   <label class="agree"><input type="checkbox" name="terms" value={TERMS} required /><span><a href="/terms" target="_blank">利用規約</a>と<a href="/privacy" target="_blank">プライバシーポリシー</a>に同意します。</span></label>
-  <label class="agree"><input type="checkbox" name="keep" value="1" required /><span>消えた会話を、通報に備えて運営側で30日残すことに同意します。</span></label>
+  <label class="agree"><input type="checkbox" name="keep" value="1" required /><span>消えた会話を、通報に備えて運営側で{KEEP_MS / DAY}日残すことに同意します。</span></label>
   <label class="agree"><input type="checkbox" name="check" value="1" required /><span>メッセージを送る前に、禁止の内容がないかを機械で確かめることに同意します。</span></label></>;
-/** 3つとも同意したか。開いたままの古い画面から送られた、前の規約への同意は数えない */
-const consented = (f: Record<string, unknown>) => f.terms === String(TERMS) && f.keep === '1' && f.check === '1';
 const NOT_ALL = 'すべての確認にチェックを入れてください。';
+/** 3つとも同意していれば null、足りなければ画面に出す文。開いたままの古い画面から送られた、前の規約への同意は数えない */
+const lacks = (f: Record<string, unknown>) => (f.terms && f.terms !== String(TERMS) ? '規約が変わりました。もう一度確かめてください。' : f.terms && f.keep === '1' && f.check === '1' ? null : NOT_ALL);
 /** 同意のあとに戻る先。このサイトの中だけ */
 const inside = (v: unknown) => (typeof v === 'string' && /^\/(?!\/)[\w\-/?=&]*$/.test(v) ? v : '/home');
 /** 規約が変わっていたら、同意の画面へ送る。いた画面を覚えておく */
@@ -53,15 +56,17 @@ function askAgain(c: C) {
   const at = post ? URL.parse(c.req.header('referer') ?? '') : new URL(c.req.url), to = `/agree?to=${encodeURIComponent(inside(at && at.pathname + at.search))}${post ? '&undone=1' : ''}`;
   return post && /^\/(start\/age|me\/photo)$/.test(path) ? c.json({ to }) : go(c, to); // 画像は、画面の中の仕組みが送ってくる
 }
+const Danger = () => <p class="note">いま危険を感じているときは、先に110番に電話してください。</p>;
 const Agree = (c: C, to: string, error?: string, status: 200 | 400 = 200) => c.html(<Page title="規約が変わりました"><Head title="規約が変わりました" /><main class="pad"><Flash text={error} bad />
   <p>変わったところを読んで、同意すると続けて使えます。</p><ul class="notes">{changesSince(c.get('user').agreed_terms).map((x) => <li>{x}</li>)}</ul>
   <form class="form" method="post" action="/agree"><input type="hidden" name="to" value={to} /><Consents /><button class="btn wide">同意して続ける</button></form>
   <p class="note">この画面で止まっている間も、マッチの7日は進みます。</p>
-  <form method="post" action="/logout"><button class="btn line wide">ログアウト</button></form><p class="note">同意しないときは、<a href="/me/leave">退会</a>できます。</p></main></Page>, status);
+  {stageOf(c.get('user')) === 'ready' ? <><a class="later" href="/ended">困ったことがあるときは、同意しなくても通報できます</a><Danger /></> : null}
+  <form method="post" action="/logout"><button class="btn line wide">ログアウト</button></form><a class="later" href="/me/leave">同意せずに退会する</a></main></Page>, status);
 member.get('/agree', (c) => { const to = inside(c.req.query('to')); return mustAgree(c.get('user')) ? Agree(c, to, c.req.query('undone') ? 'いまの操作は、まだ終わっていません。同意したあとに、もう一度お試しください。' : undefined) : go(c, to); });
 member.post('/agree', async (c) => {
   const d = c.get('deps'), u = c.get('user'), f = await c.req.parseBody(), to = inside(f.to); if (!mustAgree(u)) return go(c, to);
-  if (!consented(f)) return Agree(c, to, NOT_ALL, 400);
+  const lack = lacks(f); if (lack) return Agree(c, to, lack, 400);
   await run(d, 'UPDATE users SET agreed_terms=?, agreed_at=? WHERE id=?', TERMS, d.now(), u.id); return go(c, to);
 });
 
@@ -82,7 +87,7 @@ member.post('/start/basic', async (c) => {
   if (!g || !Number.isInteger(y) || !pick(OPEN_AREAS, f.area)) return Basic(c, '入力していないところがあります。');
   if (age < 18) return Basic(c, '18歳未満の方はこのサイトを利用できません。');
   if (age > 100) return Basic(c, '生まれた年を確かめてください。');
-  if (f.single !== '1' || f.adult !== '1' || !consented(f)) return Basic(c, NOT_ALL);
+  const lack = lacks(f) ?? (f.single === '1' && f.adult === '1' ? null : NOT_ALL); if (lack) return Basic(c, lack);
   await run(d, 'UPDATE users SET gender=?, birth_year=?, area=?, agreed_at=?, agreed_terms=? WHERE id=? AND gender IS NULL', g, y, String(f.area), d.now(), TERMS, u.id);
   await run(d, 'DELETE FROM waitlist WHERE email_hash=?', u.email_hash); // 登録できたので、知らせる必要がなくなった
   return go(c, '/home');
@@ -227,17 +232,19 @@ member.post('/talk/:id', async (c) => {
   return (await send(d, u.id, id, body)) ? go(c, `/talk/${id}`) : gone(c, 'このマッチは終わりました', 'メッセージは送られていません。');
 });
 member.post('/talk/:id/met', async (c) => { await met(c.get('deps'), c.get('user').id, c.req.param('id')); return go(c, `/talk/${c.req.param('id')}`); });
+const EndForm = ({ m, children }: { m: Match; children?: Child }) => <form method="post" action={`/talk/${m.id}/end`} data-confirm={`${m.name}さんとのマッチを終えますか。2人の画面から会話が消え、元に戻せません。`}>{children}</form>;
 member.get('/talk/:id/menu', async (c) => {
   const m = await matchFor(c.get('deps'), c.get('user').id, c.req.param('id')); if (!m) return gone(c);
   return c.html(<Page title={m.name}><Head title={`${m.name}さん`} back={`/talk/${m.id}`} /><main class="pad"><a class="btn line wide" href={`/report/${m.id}`}>通報する</a>
-    <form method="post" action={`/talk/${m.id}/end`} data-confirm={`${m.name}さんとのマッチを終えますか。2人の画面から会話が消え、元に戻せません。`}><button class="btn line wide">このマッチを終える</button></form><p class="note">どちらかが終えると、相手の画面からも消えます。だれが終えたかは伝えません。</p></main></Page>);
+    <EndForm m={m}><button class="btn line wide">このマッチを終える</button></EndForm><p class="note">どちらかが終えると、相手の画面からも消えます。だれが終えたかは伝えません。</p></main></Page>);
 });
 member.post('/talk/:id/end', async (c) => { await end(c.get('deps'), c.get('user').id, c.req.param('id')); return go(c, '/talk'); });
 
 // ---- 終わったマッチと通報 ----
 member.get('/ended', async (c) => {
-  const d = c.get('deps'), now = d.now(), list = await endedMatches(d, c.get('user').id);
-  return c.html(<Page title="終わったマッチ"><Head title="終わったマッチ" back="/talk" /><main class="pad"><p class="note">会話はもう読めません。困ったことがあれば、終わってから30日以内に通報できます。</p>
+  const d = c.get('deps'), u = c.get('user'), now = d.now(), list = await endedMatches(d, u.id), live = mustAgree(u) ? await myMatches(d, u.id) : []; // 同意し直す前はチャットを開けないので、続いている相手もここに出す
+  return c.html(<Page title="終わったマッチ"><Head title="終わったマッチ" back="/talk" /><main class="pad">
+    {live.length ? <><h2>続いているマッチ</h2><ul class="plain">{live.map((m) => <li><div><b>{m.name}</b></div><div class="actions"><a class="btn line small" href={`/report/${m.id}`}>通報</a><EndForm m={m}><button class="btn line small">終える</button></EndForm></div></li>)}</ul><h2>終わったマッチ</h2></> : null}<p class="note">会話はもう読めません。困ったことがあれば、終わってから30日以内に通報できます。</p>
     {list.length ? <ul class="plain">{list.map((m) => <li><div><b>{m.name}</b><small>{dayLabel(m.ended)}に終了。通報はあと{Math.ceil((m.ended + KEEP_MS - now) / 86_400_000)}日</small></div><a class="btn line small" href={`/report/${m.id}`}>通報</a></li>)}</ul> : <Empty title="終わったマッチはありません" />}</main></Page>);
 });
 const ReportForm = (c: C, p: { action: string; name: string; talk: boolean; ended: boolean; back: string }, error?: string) => c.html(<Page title="通報"><Head title="通報、ブロック" back={p.back} /><main class="pad"><Flash text={error} bad />
@@ -246,7 +253,7 @@ const ReportForm = (c: C, p: { action: string; name: string; talk: boolean; ende
     {p.talk ? <label class="agree"><input type="checkbox" name="talk" value="1" checked /><span>会話を添える。運営は、添えた会話だけを読めます。300通をこえるときは、新しい方から300通を添えます。</span></label> : null}
     {p.ended ? null : <label class="agree"><input type="checkbox" name="block" value="1" checked /><span>この相手をブロックする。お互いに二度と出なくなります。</span></label>}
     <button class="btn wide danger">通報する</button></form>
-  <p class="note">いま危険を感じているときは、先に110番に電話してください。</p></main></Page>, error ? 400 : 200);
+  <Danger /></main></Page>, error ? 400 : 200);
 async function reportPage(c: C, submit: boolean) {
   const d = c.get('deps'), u = c.get('user'), id = c.req.param('id')!, byMatch = c.req.path.startsWith('/report/');
   const live = byMatch ? await matchFor(d, u.id, id) : null, old = byMatch && !live ? await endedMatch(d, u.id, id) : null, card = byMatch ? null : await visibleCard(d, u.id, id);
