@@ -79,7 +79,7 @@ function fix(now, back, have, mark, backMark) {
     '首都圏の外で待つ人': [...missing('waitlist'), ...all('waitlist').filter((w) => !waits.has(w.email_hash)).map((w) => `DELETE FROM waitlist WHERE email_hash=${lit(w.email_hash)};`)],
     'ログイン': ['sessions', 'login_codes'].filter((t) => all(t).length).map((t) => `DELETE FROM ${t};`),
     '送る前のお知らせ': !applied && tables(back).some((t) => t.name === 'mail_queue') && all('mail_queue').length ? ['DELETE FROM mail_queue;'] : [], // もう送ったものや、終わったことの知らせが混ざる
-    '退会か停止になった人の年齢確認': quiet.map((a) => `UPDATE age_checks SET status='expired', file_key=NULL WHERE id=${lit(a.id)}; UPDATE users SET age_status='none' WHERE id=${lit(a.user_id)} AND age_status='pending';`),
+    '退会か停止になった人の年齢確認': quiet.map((a) => `UPDATE age_checks SET status='expired', file_key=NULL, doc_type='' WHERE id=${lit(a.id)}; UPDATE users SET age_status='none' WHERE id=${lit(a.user_id)} AND age_status='pending';`),
     '画像がない写真': lost(photos).map((x) => `DELETE FROM photos WHERE file_key=${lit(x.file_key)};`),
     '画像がない年齢確認': lost(checks).map((x) => `UPDATE age_checks SET submitted_at=0 WHERE id=${lit(x.id)};`), // 72時間たったものと同じに扱われ、送り直してもらう
     'どこからも使われない画像': [...have].filter((k) => !used.has(k)).map((k) => `INSERT OR REPLACE INTO file_drafts (k,at) VALUES (${lit(k)},0);`), // 定期の片付けが消す

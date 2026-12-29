@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
 import { AGE_REJECT } from '../core/config.ts';
 import { randomId } from '../core/crypto.ts';
-import { all, audit, dropFiles, one, queueAge, readFile, run, sendNow, st, willDrop } from '../core/db.ts';
+import { all, audit, dropFiles, one, queueAge, readFile, run, sendNow, st, willDrop, STILL } from '../core/db.ts';
 import type { AppEnv } from '../core/deps.ts';
 import { dayLabel, isAdult, pick, timeLabel, validDate } from '../core/util.ts';
 import { daysLeft, reportsOn, restore, stopMinor, stoppedMember, stoppedMembers, suspendPerson, type Stopped } from '../week/match.ts';
@@ -25,7 +25,8 @@ admin.get('/age', async (c) => {
   const d = c.get('deps'), list = await all<{ id: string; doc_type: string; submitted_at: number; birth_year: number }>(d, "SELECT a.id,a.doc_type,a.submitted_at,u.birth_year FROM age_checks a JOIN users u ON u.id=a.user_id WHERE a.status='pending' ORDER BY a.submitted_at LIMIT 10");
   return c.html(<Adm title="年齢確認" on="/admin/age"><Flash text={c.req.query('e')} bad />{list.length ? list.map((a) => <article class="case"><img src={`/admin/age/${a.id}/image`} alt="送られた書類の画像" /><div><p>{a.doc_type}、{at(a.submitted_at)}に受付</p><p>申告した生まれた年: {a.birth_year}年</p>
     <form class="form" method="post" action={`/admin/age/${a.id}`}><label>書類の生年月日<input type="date" name="birth" required /></label><button class="btn" name="do" value="ok">確認できた</button></form>
-    <form class="form" method="post" action={`/admin/age/${a.id}`}><Options name="reason" all={AGE_REJECT} empty="理由を選ぶ" /><button class="btn line" name="do" value="no">送り直してもらう</button></form></div></article>) : <Empty title="待っている人はいません" />}</Adm>);
+    <form class="form" method="post" action={`/admin/age/${a.id}`}><Options name="reason" all={AGE_REJECT} empty="理由を選ぶ" /><button class="btn line" name="do" value="no">送り直してもらう</button></form>
+    <form method="post" action={`/admin/age/${a.id}`} data-confirm="書類で18歳未満と確かめましたか。利用を止め、メールアドレスなどの情報を消します。元に戻せません。"><input type="hidden" name="do" value="minor" /><button class="btn line wide">18歳未満なので、止めて情報を消す</button></form></div></article>) : <Empty title="待っている人はいません" />}</Adm>);
 });
 admin.get('/age/:id/image', async (c) => { const d = c.get('deps'), a = await one<{ file_key: string }>(d, "SELECT file_key FROM age_checks WHERE id=? AND status='pending'", c.req.param('id')), b = a && (await readFile(d, a.file_key)); if (!b) return c.notFound(); await audit(d, c.get('admin'), 'age_image', c.req.param('id')); return c.body(b, 200, { 'Content-Type': 'image/jpeg' }); });
 admin.post('/age/:id', async (c) => {
@@ -35,13 +36,18 @@ admin.post('/age/:id', async (c) => {
   if (f.do === 'ok') {
     if (!validDate(birth)) return back('生年月日を入れてください。');
     if (!(await d.files.get(a.file_key))) return back('画像がまだ読めません。1分ほど待って、もう一度お試しください。');
-    if (Number(birth.slice(0, 4)) !== a.birth_year) return back('申告した年と違います。違うときは「送り直してもらう」を選んでください。');
+    if (Number(birth.slice(0, 4)) !== a.birth_year) return back('申告した年と違います。書類で18歳未満と分かるときは「18歳未満なので、止めて情報を消す」を、それ以外は「送り直してもらう」を選んでください。');
     if (!isAdult(birth, d.now())) { await stopMinor(d, a.person_key); await audit(d, c.get('admin'), 'age_minor', a.user_id); return back('18歳未満のため、利用を止めて、情報を消しました。'); }
+  } else if (f.do === 'minor') { await stopMinor(d, a.person_key); await audit(d, c.get('admin'), 'age_minor', a.user_id); return back('18歳未満のため、利用を止めて、情報を消しました。');
   } else if (!(reason = pick(AGE_REJECT, f.reason))) return back('理由を選んでください。');
   const ok = f.do === 'ok', done = ok ? 'approved' : 'rejected', note = randomId();
-  await d.db.batch([...willDrop(d, [a.file_key]), st(d, "UPDATE age_checks SET status=?, reason=?, file_key=NULL, doc_type='' WHERE id=?", done, reason, id), st(d, 'UPDATE users SET age_status=?, seen_at=? WHERE id=?', done, d.now(), a.user_id),
-    ...await queueAge(d, a.user_id, 'お知らせがあります', ok ? '年齢の確認が終わりました。ログインしてご利用ください。' : '年齢を確認できませんでした。ログインして、理由をご確認ください。', note)]);
-  await dropFiles(d, [a.file_key]); await audit(d, c.get('admin'), 'age_' + done, a.user_id);
+  // 画像を読む間に、ほかの人が処理したか、本人が退会したかもしれない。まだ待っているときだけ反映し、最後の文で閉じる
+  const closed = (await d.db.batch([...willDrop(d, [a.file_key]),
+    ...await queueAge(d, a.user_id, 'お知らせがあります', ok ? '年齢の確認が終わりました。ログインしてご利用ください。' : '年齢を確認できませんでした。ログインして、理由をご確認ください。', note, STILL, id),
+    st(d, "UPDATE users SET age_status=?1, seen_at=?2 WHERE id=(SELECT user_id FROM age_checks WHERE id=?3 AND status='pending')", done, d.now(), id),
+    st(d, "UPDATE age_checks SET status=?, reason=?, file_key=NULL, doc_type='' WHERE id=? AND status='pending'", done, reason, id)])).at(-1)!.meta.changes;
+  await dropFiles(d, [a.file_key]); if (!closed) return back('ほかの人が先に処理しました。');
+  await audit(d, c.get('admin'), 'age_' + done, a.user_id);
   await sendNow(d, note);
   return c.redirect('/admin/age', 303);
 });
