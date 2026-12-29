@@ -28,6 +28,8 @@ async function check(g, title, width, into) {
   for (const p of press) { const least = Math.min(p.w, p.h); if (least < 24) into.tiny.push(`${at}: ${p.name} ${p.w}×${p.h}`); else if (least < 44) into.small.add(`${title}: ${p.name} 短い方が${least}px`); }
   if (!(await g.evaluate(() => 'axe' in window))) await g.evaluate(axe.source);
   const bad = await g.evaluate(async (headings) => {
+    // このアプリは絵の代わりになる文字を使わない。日本語の文字の形がない機械だと、axe がふつうの文字を絵と取り違えて色を調べないので、見分けを止める
+    Object.assign(CanvasRenderingContext2D.prototype, { measureText: () => ({ width: 30 }), getImageData: () => ({ data: new Uint8Array(4).fill(1) }) });
     const r = await window.axe.run(document), line = (v, n) => `${v.id} ${n.target.join(' ')} ${n.any[0]?.message ?? v.help}`;
     // 文字と背景が同じ色だと、axe は「わからない」に入れる。見えない文字なので失敗にする
     const same = r.incomplete.filter((v) => v.id === 'color-contrast').flatMap((v) => v.nodes.filter((n) => n.any.some((x) => x.data?.messageKey === 'equalRatio')).map((n) => line(v, n)));
