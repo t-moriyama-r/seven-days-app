@@ -117,3 +117,7 @@ test('A27 確かめていない書類が残っていれば、運営に半日ご�
   const k = await kit(), p = new k.Person('q@example.test'); await p.login(); await p.req('/start/basic', k.basic()); await p.req('/start/profile', { nickname: 'あ', job: 'い' }); await p.req('/start/age', { doc_type: '在留カード', image: jpeg() });
   k.mails.length = 0; for (let i = 0; i < 24; i++) { k.tick(k.HOUR); await k.cron(); } assert.equal(k.mails.filter((m) => /年齢確認1件/.test(m.text)).length, 2);
 });
+test('A28 片付けの1つが失敗しても、ほかは進み、運営に知らせる', async () => {
+  const k = await kit(), { a } = await k.couple(); await a.req('/logout', {}); await a.login(); k.tick(20 * k.DAY); const real = k.deps.db.prepare.bind(k.deps.db); (k.deps.db as any).prepare = (q: string) => { if (q.includes("end_reason='expired'")) throw new Error('こわれた'); return real(q); };
+  k.mails.length = 0; await assert.rejects(k.cron(), /settle/); await assert.rejects(k.cron(), /settle/); assert.equal(k.q('SELECT * FROM sessions').length, 0); assert.equal(k.mails.filter((m) => /失敗/.test(m.text)).length, 1);
+});

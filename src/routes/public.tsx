@@ -32,13 +32,14 @@ const Login = (c: C, p: { email?: string; ticket?: string; error?: string }, sta
         <button class="btn wide">進む</button></form>
     ) : (
       <form class="form" method="post" action="/login"><label for="email">メールアドレス</label><input id="email" name="email" type="email" autocomplete="email" value={p.email ?? ''} required />
-        <p class="note">届いた6桁のコードを入力します。パスワードはありません。</p><button class="btn wide">確認コードを送る</button></form>
+        <p class="note">届いた6桁のコードを入力します。パスワードはありません。</p>{c.get('deps').human ? <><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script><div class="cf-turnstile" data-sitekey={c.get('deps').human!.siteKey} data-language="ja"></div></> : null}<button class="btn wide">確認コードを送る</button></form>
     )}
   </main></Page>, status);
 pub.get('/login', (c) => Login(c, {}));
 pub.post('/login', async (c) => {
   const d = c.get('deps'), f = await c.req.parseBody(), email = normalizeEmail(f.email);
   if (!email) return Login(c, { email: String(f.email ?? ''), error: 'メールアドレスの形を確かめてください。' }, 400);
+  if (d.human && !(await d.human.check(c, String(f['cf-turnstile-response'] ?? '')))) return Login(c, { email, error: '人の操作かどうかを確かめられませんでした。もう一度お試しください。' }, 400);
   const h = await d.keys.hash('email', email);
   const who = await d.keys.hash('client', d.client(c));
   if (!(await rateLimit(d, `code30:${who}:${h}`, 1, 30_000)) || !(await rateLimit(d, 'codeclient:' + who, 60, 86_400_000)) || !(await rateLimit(d, `code10:${who}:${h}`, 10, 86_400_000)) || !(await rateLimit(d, 'codeday:' + h, 50, 86_400_000))) return Login(c, { email, error: '少し待ってから、もう一度お試しください。' }, 429);

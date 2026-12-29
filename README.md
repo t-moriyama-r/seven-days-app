@@ -6,8 +6,8 @@
 
 ## いまの状態
 
-- 画面の中だけで動く試作版があります。サーバーには置いていません。
-- Cloudflareで動かすための入口(Cookie、画像の保存、メールの送信、運営のログイン)は、まだ書いていません。
+- Cloudflareと同じ環境で、登録からマッチが消えるまでをテストしています。まだどこにも公開していません。
+- 画面の中だけで動く試作版もあります。
 - 利用規約とプライバシーポリシーは下書きです。
 
 ## 動かし方
@@ -17,10 +17,13 @@ Node.js 22が必要です。
 ```bash
 npm ci
 npm test
-npm run build:demo
+npm run test:worker
+npm run dev
 ```
 
-`npm run build:demo` のあとに `dist-demo/index.html` をブラウザーで開くと、試作版が動きます。登場する人はすべて架空です。時計を進めて、マッチが消えるところを試せます。
+`npm run dev` は、手元のパソコンだけでアプリを動かします。確認コードのメールは送られず、コマンドの画面に出ます。
+
+試作版は、`npm run build:demo` のあとに `dist-demo/index.html` をブラウザーで開くと動きます。登場する人はすべて架空です。時計を進めて、マッチが消えるところを試せます。
 
 ## 中身
 
@@ -28,6 +31,7 @@ npm run build:demo
 |---|---|
 | `src/core/` | ログイン、年齢確認、暗号化など、7日の決まりに関わらない部分 |
 | `src/week/` | 7日で消える決まり。時間の値は `rules.ts` にある |
+| `src/worker.ts`、`src/platform.ts` | Cloudflareとのつなぎ。Cookie、画像の保存、メール、運営の確認 |
 | `src/routes/` | 画面。`public.tsx`、`member.tsx`、`admin.tsx` |
 | `migrations/` | データベースの表 |
 | `demo/` | ブラウザーの中だけで動かす試作版 |
