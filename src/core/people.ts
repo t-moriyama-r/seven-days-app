@@ -17,7 +17,9 @@ export const CARD = `u.id, p.nickname, u.birth_year, u.area, p.job, p.about,
   EXISTS (SELECT 1 FROM likes l WHERE l.from_id=?1 AND l.to_id=u.id) AS liked,
   EXISTS (SELECT 1 FROM likes l WHERE l.from_id=u.id AND l.to_id=?1) AS likes_me`;
 export const visibleCard = (d: Deps, me: string, other: string) => one<Card>(d, `SELECT ${CARD} ${FROM} WHERE ${VISIBLE} AND u.id=?2`, me, other);
-/** 次に見せる1人。いいねをくれた人を先に出す */
-export const nextCard = (d: Deps, me: string) => one<Card>(d, `SELECT ${CARD} ${FROM} WHERE ${VISIBLE}
-  AND NOT EXISTS (SELECT 1 FROM likes l WHERE l.from_id=?1 AND l.to_id=u.id) AND NOT EXISTS (SELECT 1 FROM passes l WHERE l.from_id=?1 AND l.to_id=u.id)
-  ORDER BY likes_me DESC, u.created_at DESC, u.id LIMIT 1`, me);
+/** 並びの先頭からたどり、見せてよい人が見つかったところで止まる。飛ばす人の多くは見送った人なので、その条件を先に見る */
+const first = (d: Deps, me: string, join: string, more: string, order: string) => one<Card>(d, `SELECT ${CARD} ${FROM} ${join} WHERE NOT EXISTS (SELECT 1 FROM passes l WHERE l.from_id=?1 AND l.to_id=u.id)
+  AND NOT EXISTS (SELECT 1 FROM likes l WHERE l.from_id=?1 AND l.to_id=u.id) AND ${VISIBLE} ${more} ORDER BY ${order} DESC, u.id LIMIT 1`, me);
+/** 次に見せる1人。いいねをくれた人を、届いたのが新しい順に出す。いなければ、登録が新しい順。性別を = でも書くのは、索引 users_search を使うため */
+export const nextCard = async (d: Deps, me: string) => (await first(d, me, 'JOIN likes k ON k.from_id=u.id AND k.to_id=?1', '', 'k.created_at'))
+  ?? first(d, me, '', "AND u.gender=(SELECT CASE gender WHEN 'f' THEN 'm' WHEN 'm' THEN 'f' END FROM users WHERE id=?1)", 'u.created_at');

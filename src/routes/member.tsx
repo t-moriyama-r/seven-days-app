@@ -182,7 +182,7 @@ member.get('/photo/:id', async (c) => {
 // ---- チャット ----
 member.get('/talk', async (c) => {
   const d = c.get('deps'), u = c.get('user'), now = d.now(), list = await myMatches(d, u.id);
-  const last = new Map((await all<{ match_id: string; body_enc: string }>(d, `SELECT x.match_id, x.body_enc FROM messages x JOIN matches m ON m.id=x.match_id WHERE (m.a_id=?1 OR m.b_id=?1) AND m.ended_at IS NULL AND x.seq=(SELECT MAX(seq) FROM messages y WHERE y.match_id=x.match_id)`, u.id)).map((r) => [r.match_id, r.body_enc]));
+  const last = new Map((await all<{ match_id: string; body_enc: string }>(d, `SELECT x.match_id, x.body_enc FROM messages x JOIN matches m ON m.id=x.match_id WHERE (m.a_id=?1 OR m.b_id=?1) AND m.ended_at IS NULL AND x.seq=(SELECT MAX(seq) FROM messages y WHERE y.match_id=m.id)`, u.id)).map((r) => [r.match_id, r.body_enc]));
   const Row = async (m: Match) => { const left = m.expires_at === null ? null : m.expires_at - now, body = last.get(m.id), isNew = m.last_sender !== null && m.last_sender !== u.id && m.last_at > m.read_at;
     return <li><a href={`/talk/${m.id}`} class={isNew ? 'unread' : ''}><Ring left={left}><Face id={m.other} name={m.name} photo={m.photo} /></Ring><span class="tx"><b>{m.name}</b><span>{body ? await d.keys.open('msg:' + m.id, body) : 'マッチしました'}</span></span><em class={left === null ? 'kept' : left <= WARN_MS ? 'hot' : ''}>{left === null ? '残る' : leftShort(left)}</em></a></li>; };
   const a = await Promise.all(list.filter((m) => m.expires_at !== null).map(Row)), b = await Promise.all(list.filter((m) => m.expires_at === null).map(Row));
