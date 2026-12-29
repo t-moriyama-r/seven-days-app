@@ -20,7 +20,7 @@ export interface Deps {
 }
 export interface User {
   id: string; person_key: string; email_hash: string | null; email_enc: string | null; gender: 'f' | 'm' | null; birth_year: number | null; area: string | null;
-  status: 'active' | 'suspended' | 'left'; age_status: 'none' | 'pending' | 'approved' | 'rejected'; likes_seen_at: number;
+  status: 'active' | 'suspended' | 'left'; age_status: 'none' | 'pending' | 'approved' | 'rejected'; likes_seen_at: number; agreed_terms: number;
   nickname: string | null; // profiles から
 }
 export type AppEnv = { Variables: { deps: Deps; user: User; admin: string } };
