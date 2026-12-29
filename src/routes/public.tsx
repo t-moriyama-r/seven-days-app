@@ -22,7 +22,7 @@ pub.get('/', async (c) => {
       <footer class="foot"><a href="/terms">利用規約</a><a href="/privacy">プライバシーポリシー</a></footer>
     </Page>);
 });
-const Login = (c: C, p: { email?: string; ticket?: string; error?: string }, status: 200 | 400 | 429 = 200) => c.html(
+const Login = (c: C, p: { email?: string; ticket?: string; error?: string }, status: 200 | 400 | 429 | 503 = 200) => c.html(
   <Page title="ログイン"><Head title="登録、ログイン" back="/" /><main class="pad">
     <Flash text={p.error} bad />
     {p.ticket ? (
@@ -43,7 +43,8 @@ pub.post('/login', async (c) => {
   const h = await d.keys.hash('email', email);
   const who = await d.keys.hash('client', d.client(c));
   if (!(await rateLimit(d, `code30:${who}:${h}`, 1, 30_000)) || !(await rateLimit(d, 'codeclient:' + who, 60, 86_400_000)) || !(await rateLimit(d, `code10:${who}:${h}`, 10, 86_400_000)) || !(await rateLimit(d, 'codeday:' + h, 50, 86_400_000))) return Login(c, { email, error: '少し待ってから、もう一度お試しください。' }, 429);
-  return Login(c, { email, ticket: await issueCode(d, email) });
+  const ticket = await issueCode(d, email);
+  return ticket ? Login(c, { email, ticket }) : Login(c, { email, error: 'メールを送れませんでした。アドレスを確かめて、少し待ってから、もう一度お試しください。' }, 503);
 });
 pub.post('/login/verify', async (c) => {
   const d = c.get('deps'), f = await c.req.parseBody(), email = normalizeEmail(f.email), ticket = String(f.ticket ?? '');

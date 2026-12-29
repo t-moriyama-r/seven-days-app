@@ -1,7 +1,10 @@
 import type { Context } from 'hono';
 import type { Bytes, Keys } from './crypto.ts';
 export interface FileStore { put(key: string, bytes: Bytes, ttlSec?: number): Promise<void>; get(key: string): Promise<Bytes | null>; delete(keys: string[]): Promise<void> }
-export interface Mail { to: string; subject: string; text: string }
+/** id が同じものは、2回頼んでも1回だけ届く */
+export interface Mail { id?: string; to: string; subject: string; text: string }
+/** メール会社に断られた。やり直しても変わらない */
+export class MailRefused extends Error {}
 export interface Deps {
   db: D1Database; files: FileStore; keys: Keys;
   mailer: { send(mail: Mail): Promise<void> };
