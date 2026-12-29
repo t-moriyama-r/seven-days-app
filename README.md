@@ -18,8 +18,11 @@ Node.js 22が必要です。
 npm ci
 npm test
 npm run test:worker
+npm run test:browser
 npm run dev
 ```
+
+`npm run test:browser` は、アプリを本物のChromeで開き、登録からチャットが残るまでを通します。幅320、375、430の画面で、はみ出し、押すところの大きさ、読み上げを確かめます。画面の画像は `.tmp/shots/` に残ります。Chromeが見つからないときは、`CHROME_PATH` に実行ファイルの場所を入れてください。
 
 `npm run dev` は、手元のパソコンだけでアプリを動かします。確認コードのメールは送られず、コマンドの画面に出ます。
 
@@ -35,7 +38,7 @@ npm run dev
 | `src/routes/` | 画面。`public.tsx`、`member.tsx`、`admin.tsx` |
 | `migrations/` | データベースの表 |
 | `demo/` | ブラウザーの中だけで動かす試作版 |
-| `test/` | 時計を進めて確かめるテスト。番号は [設計](docs/design.md) と対応する |
+| `test/` | 時計を進めて確かめるテストと、Chromeで開いて確かめるテスト。番号は [設計](docs/design.md) と対応する |
 
 登録できる地域は `src/core/config.ts` の `OPEN_AREAS` で決めています。規約とプライバシーポリシーに出す運営者名、連絡先、施行日は、同じファイルの `LEGAL` に入れます。本文は `src/views/legal.tsx` にあります。
 
