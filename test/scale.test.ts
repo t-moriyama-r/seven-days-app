@@ -29,7 +29,8 @@ before(async () => {
   const put = async (table: string, rows: Row[]) => { const c = Object.keys(rows[0]!); for (let i = 0; i < rows.length; i += 5000) await db.prepare(`INSERT INTO ${table} (${c}) SELECT ${c.map((x) => `value->>'${x}'`)} FROM json_each(?)`).bind(JSON.stringify(rows.slice(i, i + 5000))).run(); };
   let seed = 1; const any = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
   // 偶数番が女性、奇数番が男性。番号が小さいほど新しい。0番は、新しい人を460人見終わった、よく使う人。2番は、いいねが100人から届いた人気の人
-  const ids = Array.from({ length: USERS }, () => randomId()), key = (i: number) => 'k' + ids[i], each = (n: number, f: (id: string, i: number) => Row) => ids.slice(0, n).map(f);
+  const ids = Array.from({ length: USERS }, (_, i) => 'u' + String((i * 7919) % 1_000_003).padStart(7, '0')), // 毎回同じで、並びはばらばら
+    key = (i: number) => 'k' + ids[i], each = (n: number, f: (id: string, i: number) => Row) => ids.slice(0, n).map(f);
   // 規約に同意し直す決まりが入っていれば、全員を同意済みにする
   const agreed: Row = (await db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='agreed_terms'").first()) ? { agreed_terms: 1e6 } : {};
   await put('users', each(USERS, (id, i) => ({ id, person_key: key(i), email_hash: id, gender: i % 2 ? 'm' : 'f', birth_year: 1995, area: '東京都', age_status: 'approved', created_at: now - i * HOUR, seen_at: now - i * HOUR, ...agreed })));
