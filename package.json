@@ -1,0 +1,25 @@
+{
+  "name": "seven-days-app",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "check:secrets": "node scripts/check-secrets.mjs",
+    "build:demo": "node scripts/build-demo.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/run-tests.mjs"
+  },
+  "dependencies": {
+    "hono": "^5.0.6"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261225.1",
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "sql.js": "^1.17.0",
+    "typescript": "^7.1.2"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}

@@ -1,0 +1,151 @@
+import { DAY, LIMITS } from '../core/config.ts';
+import { randomId } from '../core/crypto.ts';
+import { all, dropFiles, dropped, one, rateLimit, run, st, tellOperator, willDropOf } from '../core/db.ts';
+import type { Deps, User } from '../core/deps.ts';
+import { keepApart, type Card } from '../core/people.ts';
+import { jstDay } from '../core/util.ts';
+import { alive, endedAt, KEEP_MS, MATCH_MS } from './rules.ts';
+
+const MONTH = `strftime('%Y-%m', m.created_at/1000+32400, 'unixepoch')`;
+/** 件数を足す文。where に当たるマッチの数を、マッチした月ごとに数える */
+const count = (d: Deps, k: string, where: string, ...p: (string | number)[]) => st(d, `INSERT INTO stats (month,k,n) SELECT ${MONTH}, '${k}', COUNT(*) FROM matches m WHERE ${where} GROUP BY 1
+  ON CONFLICT(month,k) DO UPDATE SET n=n+excluded.n`, ...p);
+
+// ---- いいねとマッチ ----
+export async function like(d: Deps, me: User, other: Card): Promise<{ matchId: string | null } | { error: string }> {
+  const now = d.now();
+  if (!other.liked) {
+    // 届いたいいねに返すときは、1日の上限に数えない
+    if (!other.likes_me && !(await rateLimit(d, `like:${me.id}:${jstDay(now)}`, LIMITS.likesPerDay, 2 * DAY))) return { error: `今日のいいねは${LIMITS.likesPerDay}人までです。日付が変わると、また送れます。` };
+    await run(d, 'INSERT OR IGNORE INTO likes (from_id,to_id,created_at) VALUES (?,?,?)', me.id, other.id, now);
+  }
+  const [a, b] = me.id < other.id ? [me.id, other.id] : [other.id, me.id], id = randomId();
+  // 4つをまとめて行う。同時に押されても、マッチは1つしかできない
+  await d.db.batch([
+    st(d, `INSERT INTO matches (id,a_id,b_id,a_name,b_name,created_at,expires_at,last_at)
+      SELECT ?1, a.id, b.id, pa.nickname, pb.nickname, ?4, ?5, ?4 FROM users a JOIN users b ON b.id=?3 JOIN profiles pa ON pa.user_id=a.id JOIN profiles pb ON pb.user_id=b.id
+      WHERE a.id=?2 AND a.status='active' AND b.status='active'
+        AND EXISTS (SELECT 1 FROM likes WHERE from_id=?2 AND to_id=?3) AND EXISTS (SELECT 1 FROM likes WHERE from_id=?3 AND to_id=?2)
+        AND NOT EXISTS (SELECT 1 FROM pairs WHERE a_key=MIN(a.person_key,b.person_key) AND b_key=MAX(a.person_key,b.person_key))
+        AND NOT EXISTS (SELECT 1 FROM blocks WHERE (from_key=a.person_key AND to_key=b.person_key) OR (from_key=b.person_key AND to_key=a.person_key))`, id, a, b, now, now + MATCH_MS),
+    st(d, `INSERT INTO pairs (a_key,b_key) SELECT MIN(a.person_key,b.person_key), MAX(a.person_key,b.person_key) FROM matches m JOIN users a ON a.id=m.a_id JOIN users b ON b.id=m.b_id WHERE m.id=?`, id),
+    st(d, 'DELETE FROM likes WHERE EXISTS (SELECT 1 FROM matches WHERE id=?1) AND ((from_id=?2 AND to_id=?3) OR (from_id=?3 AND to_id=?2))', id, a, b),
+    count(d, 'matched', 'm.id=?', id),
+  ]);
+  return { matchId: (await matchFor(d, me.id, id))?.id ?? null };
+}
+
+// ---- 生きているマッチ ----
+export interface Match {
+  id: string; other: string; name: string; created_at: number; expires_at: number | null; kept_at: number | null;
+  my_met: number | null; other_met: number | null; read_at: number; last_at: number; last_sender: string | null; photo: number;
+}
+const side = (a: string, b: string) => `CASE WHEN m.a_id=?1 THEN ${a} ELSE ${b} END`;
+const MATCH = `SELECT m.id, ${side('m.b_id', 'm.a_id')} AS other, COALESCE((SELECT nickname FROM profiles WHERE user_id=${side('m.b_id', 'm.a_id')}), ${side('m.b_name', 'm.a_name')}) AS name, m.created_at, m.expires_at, m.kept_at,
+  ${side('m.a_met_at', 'm.b_met_at')} AS my_met, ${side('m.b_met_at', 'm.a_met_at')} AS other_met, ${side('m.a_read_at', 'm.b_read_at')} AS read_at, m.last_at, m.last_sender,
+  EXISTS (SELECT 1 FROM photos f WHERE f.user_id=${side('m.b_id', 'm.a_id')} AND f.status='approved') AS photo
+  FROM matches m WHERE (m.a_id=?1 OR m.b_id=?1) AND ${alive('?2')}`;
+export const matchFor = (d: Deps, me: string, id: string) => one<Match>(d, `${MATCH} AND m.id=?3`, me, d.now(), id);
+/** 消えるのが早い順。残ったチャットはそのあと、新しい順 */
+export const myMatches = (d: Deps, me: string) => all<Match>(d, `${MATCH} ORDER BY m.expires_at IS NULL, m.expires_at, m.last_at DESC`, me, d.now());
+export const matchWith = (d: Deps, me: string, other: string) => one<Match>(d, `${MATCH} AND (m.a_id=?3 OR m.b_id=?3)`, me, d.now(), other);
+export const unread = async (d: Deps, me: string) => (await one<{ n: number }>(d, `SELECT COUNT(*) AS n FROM matches m WHERE (m.a_id=?1 OR m.b_id=?1) AND ${alive('?2')}
+  AND m.last_sender<>?1 AND m.last_at>${side('m.a_read_at', 'm.b_read_at')}`, me, d.now()))!.n;
+
+export interface Msg { seq: number; mine: boolean; text: string; at: number }
+export async function messages(d: Deps, me: string, matchId: string, after: number | undefined = undefined, before = Number.MAX_SAFE_INTEGER, limit = LIMITS.messagesPerPage): Promise<Msg[]> {
+  const rows = await all<{ seq: number; sender_id: string; body_enc: string; created_at: number }>(d, `SELECT * FROM (SELECT * FROM messages WHERE match_id=? AND seq>? AND seq<? ORDER BY ${after === undefined ? 'seq DESC' : 'seq'} LIMIT ?) ORDER BY seq`, matchId, after ?? 0, before, limit);
+  return Promise.all(rows.map(async (r) => ({ seq: r.seq, mine: r.sender_id === me, text: await d.keys.open('msg:' + matchId, r.body_enc), at: r.created_at })));
+}
+/** 生きているかを、書き込む文の中で確かめる。期限と同時に送っても入らない */
+export async function send(d: Deps, me: string, matchId: string, text: string): Promise<boolean> {
+  const now = d.now(), body = await d.keys.seal('msg:' + matchId, text), mine = `m.id=?1 AND (m.a_id=?2 OR m.b_id=?2) AND ${alive('?3')}`;
+  const r = await d.db.batch([
+    st(d, `INSERT INTO messages (match_id,sender_id,body_enc,created_at) SELECT m.id,?2,?4,?3 FROM matches m WHERE ${mine}`, matchId, me, now, body),
+    count(d, 'talked', `${mine} AND (m.talked | CASE WHEN m.a_id=?2 THEN 1 ELSE 2 END)=3 AND m.talked<>3`, matchId, me, now), // 2人とも1通は送ったマッチ
+    st(d, `UPDATE matches AS m SET last_at=?3, last_sender=?2, talked=m.talked | CASE WHEN m.a_id=?2 THEN 1 ELSE 2 END WHERE ${mine}`, matchId, me, now),
+  ]);
+  return r[0]!.meta.changes === 1;
+}
+export const markRead = (d: Deps, me: string, id: string, upTo: number) => run(d, 'UPDATE matches SET a_read_at=CASE WHEN a_id=?1 THEN ?2 ELSE a_read_at END, b_read_at=CASE WHEN b_id=?1 THEN ?2 ELSE b_read_at END WHERE id=?3 AND (a_id=?1 OR b_id=?1)', me, upTo, id);
+
+/** 「会った」を押す。2人目が押したときに、同じ文の中で時計を外す */
+export async function met(d: Deps, me: string, matchId: string): Promise<boolean> {
+  const now = d.now(), mine = `m.id=?1 AND (m.a_id=?2 OR m.b_id=?2) AND m.kept_at IS NULL AND ${alive('?3')}`, both = '(CASE WHEN m.a_id=?2 THEN m.b_met_at ELSE m.a_met_at END) IS NOT NULL';
+  const r = await d.db.batch([
+    count(d, 'kept', `${mine} AND ${both}`, matchId, me, now),
+    st(d, `UPDATE matches AS m SET a_met_at=CASE WHEN m.a_id=?2 THEN COALESCE(m.a_met_at,?3) ELSE m.a_met_at END, b_met_at=CASE WHEN m.b_id=?2 THEN COALESCE(m.b_met_at,?3) ELSE m.b_met_at END,
+      kept_at=CASE WHEN ${both} THEN ?3 END, expires_at=CASE WHEN ${both} THEN NULL ELSE m.expires_at END WHERE ${mine}`, matchId, me, now),
+  ]);
+  return r[1]!.meta.changes === 1;
+}
+
+// ---- 終わり ----
+type Reason = 'ended' | 'blocked' | 'left' | 'suspended';
+/** 当たるマッチをその場で終わらせる文。where では m と ?2 以降を使う */
+const endWhere = (d: Deps, reason: Reason, where: string, ...p: string[]) => [
+  count(d, 'ended', `${alive('?1')} AND m.kept_at IS NULL AND ${where}`, d.now(), ...p),
+  st(d, `UPDATE matches AS m SET ended_at=?1, end_reason='${reason}' WHERE ${alive('?1')} AND ${where}`, d.now(), ...p),
+];
+export const end = (d: Deps, me: string, matchId: string) => d.db.batch(endWhere(d, 'ended', 'm.id=?2 AND (m.a_id=?3 OR m.b_id=?3)', matchId, me));
+export const block = (d: Deps, me: string, other: string) => d.db.batch([
+  st(d, 'INSERT OR IGNORE INTO blocks (from_key,to_key) SELECT a.person_key,b.person_key FROM users a JOIN users b ON b.id=?2 WHERE a.id=?1', me, other),
+  st(d, 'DELETE FROM likes WHERE (from_id=?1 AND to_id=?2) OR (from_id=?2 AND to_id=?1)', me, other),
+  ...endWhere(d, 'blocked', 'm.a_id=MIN(?2,?3) AND m.b_id=MAX(?2,?3)', me, other),
+]);
+/** 退会。本人の情報はすぐ消し、行は通報に備えて30日だけ残す(中身は照合用の値だけ)。 */
+export async function leave(d: Deps, id: string, waitlistToo = true): Promise<void> {
+  const now = d.now(), who = await one<{ person_key: string }>(d, 'SELECT person_key FROM users WHERE id=?', id); if (!who) return;
+  const r = await d.db.batch([
+    willDropOf(d, id),
+    ...endWhere(d, 'left', '(m.a_id=?2 OR m.b_id=?2)', id),
+    ...keepApart(d, who.person_key, now + LIMITS.personKeyDays * DAY),
+    ...['profiles', 'photos', 'age_checks', 'sessions'].map((t) => st(d, `DELETE FROM ${t} WHERE user_id=?`, id)),
+    st(d, 'DELETE FROM likes WHERE from_id=?1 OR to_id=?1', id), st(d, 'DELETE FROM passes WHERE from_id=?1 OR to_id=?1', id),
+    ...(waitlistToo ? ['login_codes', 'waitlist'] : ['login_codes']).map((t) => st(d, `DELETE FROM ${t} WHERE email_hash=(SELECT email_hash FROM users WHERE id=?)`, id)),
+    st(d, "UPDATE users SET status='left', left_at=?2, email_hash=NULL, email_enc=NULL, gender=NULL, birth_year=NULL, area=NULL, age_status='none' WHERE id=?1", id, now),
+  ]);
+  await dropFiles(d, dropped(r[0]));
+}
+/** 運営が止める。退会と登録し直しで逃げられないよう、同じアドレスのいまの登録もすべて止める */
+export async function suspendPerson(d: Deps, key: string): Promise<void> {
+  for (const u of await all<{ id: string }>(d, "SELECT id FROM users WHERE person_key=? AND status='active'", key)) await suspend(d, u.id);
+  await run(d, 'INSERT OR REPLACE INTO banned (person_key,until) VALUES (?,?)', key, d.now() + LIMITS.personKeyDays * DAY);
+}
+/** 18歳未満と分かった人。止めたうえで、情報もすぐに消す */
+export async function removeMinor(d: Deps, key: string): Promise<void> {
+  await suspendPerson(d, key);
+  for (const u of await all<{ id: string }>(d, "SELECT id FROM users WHERE person_key=? AND status<>'left'", key)) await leave(d, u.id);
+}
+export async function suspend(d: Deps, id: string): Promise<void> {
+  await d.db.batch([
+    ...endWhere(d, 'suspended', '(m.a_id=?2 OR m.b_id=?2)', id),
+    st(d, 'DELETE FROM sessions WHERE user_id=?', id), st(d, 'DELETE FROM likes WHERE from_id=?1 OR to_id=?1', id),
+    st(d, "UPDATE users SET status='suspended', suspended_at=?2 WHERE id=?1 AND status='active'", id, d.now()),
+    st(d, 'INSERT OR REPLACE INTO banned (person_key,until) SELECT person_key,?2 FROM users WHERE id=?1', id, d.now() + LIMITS.personKeyDays * DAY),
+  ]);
+}
+
+// ---- 終わったマッチと通報 ----
+export interface Ended { id: string; other: string; name: string; ended: number }
+const ENDED = `SELECT m.id, ${side('m.b_id', 'm.a_id')} AS other, ${side('m.b_name', 'm.a_name')} AS name, ${endedAt('?2')} AS ended FROM matches m WHERE (m.a_id=?1 OR m.b_id=?1) AND ${endedAt('?2')}>?2-${KEEP_MS}`;
+export const endedMatches = (d: Deps, me: string) => all<Ended>(d, `${ENDED} ORDER BY ended DESC LIMIT 100`, me, d.now());
+export const endedMatch = (d: Deps, me: string, id: string) => one<Ended>(d, `${ENDED} AND m.id=?3`, me, d.now(), id);
+/** 通報。会話を添えるときは、マッチに入っている本人だけが、その会話の最後の分を写せる */
+export async function report(d: Deps, me: string, target: { id: string; name: string }, matchId: string | null, category: string, detail: string): Promise<string> {
+  const id = randomId(), talk = matchId ? (await messages(d, me, matchId, undefined, undefined, LIMITS.evidenceMessages)).map((m) => ({ by: m.mine ? '通報した人' : '相手', at: m.at, text: m.text })) : null;
+  await run(d, 'INSERT INTO reports (id,reporter_id,target_id,target_key,target_name,category,detail_enc,evidence_enc,created_at) SELECT ?1,?2,u.id,u.person_key,?4,?5,?6,?7,?8 FROM users u WHERE u.id=?3',
+    id, me, target.id, target.name, category, detail ? await d.keys.seal('report:' + id, detail) : null, talk?.length ? await d.keys.seal('evidence:' + id, JSON.stringify(talk)) : null, d.now());
+  await tellOperator(d, '通報が届きました。運営の画面で確かめてください。');
+  return id;
+}
+
+// ---- 定期処理 ----
+/** 期限を過ぎたマッチに、終わりの印を付ける。印の時刻は期限の時刻にする */
+export const settle = (d: Deps) => { const due = 'm.ended_at IS NULL AND m.expires_at<=?1'; return d.db.batch([count(d, 'expired', due, d.now()), st(d, `UPDATE matches AS m SET ended_at=m.expires_at, end_reason='expired' WHERE ${due}`, d.now())]); };
+/** 終わって30日たった会話と、退会した人の行を消す */
+export const purge = (d: Deps) => d.db.batch([
+  st(d, 'DELETE FROM matches WHERE ended_at<=?', d.now() - KEEP_MS), // 会話も一緒に消える
+  st(d, "DELETE FROM users WHERE status='left' AND left_at<=?1", d.now() - KEEP_MS),
+  st(d, 'DELETE FROM pairs WHERE a_until<=?1 OR b_until<=?1', d.now()), st(d, 'DELETE FROM blocks WHERE from_until<=?1 OR to_until<=?1', d.now()), st(d, 'DELETE FROM banned WHERE until<=?', d.now()),
+]);
