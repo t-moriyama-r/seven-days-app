@@ -40,6 +40,8 @@ export async function readFile(d: Deps, key: string): Promise<Bytes | null> { co
 export const sealMail = (d: Deps, subject: string, text: string) => d.keys.seal('mail', JSON.stringify([subject, text]));
 /** お知らせを控える文。宛先と短い文だけで、相手の名前や会話は書かない。ほかの変更と同じまとまりで書けば、途中で落ちても知らせ忘れない。userId が null なら運営あて。when は控える条件で、値は ?6 から */
 export const queueMail = async (d: Deps, userId: string | null, subject: string, text: string, id = randomId(), kind: 'age' | null = null, when = '1', ...p: P) => st(d, `INSERT INTO mail_queue (id,user_id,body_enc,next_at,created_at,kind) SELECT ?1,?2,?3,?4,?4,?5 WHERE ${when}`, id, userId, await sealMail(d, subject, text), d.now(), kind, ...p);
+/** queueAge に渡す条件。この年齢確認が、まだ確かめられていないとき */
+export const STILL = "EXISTS (SELECT 1 FROM age_checks WHERE id=?6 AND status='pending')";
 /** 年齢確認のお知らせを控える文。控えたら、同じ人の古い年齢確認のお知らせは消す */
 export const queueAge = async (d: Deps, userId: string, subject: string, text: string, id = randomId(), when = '1', ...p: P) => [
   await queueMail(d, userId, subject, text, id, 'age', when, ...p),

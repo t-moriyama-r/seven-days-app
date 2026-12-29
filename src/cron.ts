@@ -1,5 +1,5 @@
 import { DAY, HOUR, LIMITS } from './core/config.ts';
-import { all, dropFiles, one, OPERATOR_SUBJECT, queueAge, queueMail, rateLimit, run, sealMail, sendMails, st, tellOperator, willDrop } from './core/db.ts';
+import { all, dropFiles, one, OPERATOR_SUBJECT, queueAge, queueMail, rateLimit, run, sealMail, sendMails, st, tellOperator, willDrop, STILL } from './core/db.ts';
 import type { Deps } from './core/deps.ts';
 import { leave, purge, settle } from './week/match.ts';
 import { WARN_MS } from './week/rules.ts';
@@ -23,8 +23,8 @@ export async function housekeeping(d: Deps): Promise<void> {
     // 72時間たっても確かめていない書類の画像は消して、送り直してもらう
     for (const a of await all<{ id: string; user_id: string; file_key: string }>(d, "SELECT id,user_id,file_key FROM age_checks WHERE status='pending' AND submitted_at<=? LIMIT 5", now - LIMITS.ageImageHours * HOUR)) {
       await d.db.batch([
-        ...await queueAge(d, a.user_id, 'お手続きのお願い', '年齢確認が間に合いませんでした。お手数ですが、もう一度画像を送ってください。', undefined, "EXISTS (SELECT 1 FROM age_checks WHERE id=?6 AND status='pending')", a.id),
-        ...willDrop(d, [a.file_key]), st(d, "UPDATE age_checks SET status='expired', file_key=NULL, doc_type='' WHERE id=?", a.id), st(d, "UPDATE users SET age_status='none', seen_at=?2 WHERE id=?1 AND age_status='pending'", a.user_id, now)]);
+        ...await queueAge(d, a.user_id, 'お手続きのお願い', '年齢確認が間に合いませんでした。お手数ですが、もう一度画像を送ってください。', undefined, STILL, a.id),
+        ...willDrop(d, [a.file_key]), st(d, "UPDATE users SET age_status='none', seen_at=?2 WHERE id=(SELECT user_id FROM age_checks WHERE id=?1 AND status='pending')", a.id, now), st(d, "UPDATE age_checks SET status='expired', file_key=NULL, doc_type='' WHERE id=? AND status='pending'", a.id)]);
       await dropFiles(d, [a.file_key]);
     }
   });
