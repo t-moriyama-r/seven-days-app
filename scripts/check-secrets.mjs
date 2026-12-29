@@ -13,9 +13,11 @@ for (const f of execFileSync('git', ['ls-files', '-z', '-co', '--exclude-standar
   readFileSync(f, 'utf8').split('\n').forEach((line, i) => { for (const [name, re] of RULES) if (re.test(line)) { console.error(`${f}:${i + 1} ${name}らしいものがあります`); bad++; } });
 // コミットの作者、取り込んだ人、本文(Co-Authored-Byなど)のアドレスも、公開のリポジトリでは誰でも読める。アドレスそのものは記録に出さない
 const OK = /^(?:noreply@(?:anthropic|github)\.com|(?:\d+\+)?[\w-]+(?:\[bot\])?@users\.noreply\.github\.com)$/, range = process.env.CHECK_RANGE;
+// 部品の更新を知らせるDependabotが、本文に必ず入れる署名の行。この行だけを、調べる前に外す
+const BOT_SIGN = /^Signed-off-by: dependabot\[bot\] <support@github\.com>$/gm;
 const log = execFileSync('git', ['log', '-z', '--format=%h%n%ae%n%ce%n%an%n%cn%n%B', ...(range ? ['--end-of-options', range] : ['HEAD', '--not', '--remotes'])], { encoding: 'utf8' }).split('\0').filter(Boolean);
 for (const c of log) {
-  const [id, author, committer, ...rest] = c.split('\n'), written = rest.join('\n').match(/[^\s<>()"',:;]+@[\w-]+(?:\.[\w-]+)+/g) ?? [];
+  const [id, author, committer, ...rest] = c.split('\n'), written = rest.join('\n').replace(BOT_SIGN, '').match(/[^\s<>()"',:;]+@[\w-]+(?:\.[\w-]+)+/g) ?? [];
   if (![author, committer, ...written].every((x) => OK.test(x))) { console.error(`${id} のコミットに、公開してよいと決めていないアドレスがあります`); bad++; }
 }
 if (bad) process.exit(1);
