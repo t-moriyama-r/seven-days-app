@@ -24,7 +24,7 @@ export async function housekeeping(d: Deps): Promise<void> {
     for (const a of await all<{ id: string; user_id: string; file_key: string }>(d, "SELECT id,user_id,file_key FROM age_checks WHERE status='pending' AND submitted_at<=? LIMIT 5", now - LIMITS.ageImageHours * HOUR)) {
       await d.db.batch([
         ...await queueAge(d, a.user_id, 'お手続きのお願い', '年齢確認が間に合いませんでした。お手数ですが、もう一度画像を送ってください。', undefined, "EXISTS (SELECT 1 FROM age_checks WHERE id=?6 AND status='pending')", a.id),
-        ...willDrop(d, [a.file_key]), st(d, "UPDATE age_checks SET status='expired', file_key=NULL WHERE id=?", a.id), st(d, "UPDATE users SET age_status='none', seen_at=?2 WHERE id=?1 AND age_status='pending'", a.user_id, now)]);
+        ...willDrop(d, [a.file_key]), st(d, "UPDATE age_checks SET status='expired', file_key=NULL, doc_type='' WHERE id=?", a.id), st(d, "UPDATE users SET age_status='none', seen_at=?2 WHERE id=?1 AND age_status='pending'", a.user_id, now)]);
       await dropFiles(d, [a.file_key]);
     }
   });
@@ -45,7 +45,7 @@ export async function housekeeping(d: Deps): Promise<void> {
   await step('expire', () => d.db.batch([
     ...['sessions', 'login_codes', 'rate_limits'].map((t) => st(d, `DELETE FROM ${t} WHERE expires_at<=?`, now)),
     st(d, "DELETE FROM reports WHERE status='closed' AND closed_at<=?", now - LIMITS.reportDays * DAY),
-    st(d, 'DELETE FROM audit_log WHERE at<=?', now - 365 * DAY),
+    st(d, 'DELETE FROM audit_log WHERE at<=?', now - LIMITS.auditDays * DAY),
     st(d, 'DELETE FROM mail_queue WHERE created_at<=?', now - LIMITS.mailHours * HOUR),
   ]));
   await step('mail', () => sendMails(d, LIMITS.mailsPerRun - 1)); // 1件は、下の失敗の知らせのために空けておく

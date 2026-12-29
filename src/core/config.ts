@@ -1,9 +1,21 @@
 export const HOUR = 3_600_000, DAY = 24 * HOUR;
 export const config = { serviceName: 'なのか', mailFromName: 'なのか' }; // 名前は仮。ここだけ直せば変わる
 export const LIMITS = {
-  likesPerDay: 10, messageLength: 1000, messagesPerPage: 50, evidenceMessages: 300,
+  likesPerDay: 10, messageLength: 1000, messagesPerPage: 50, evidenceMessages: 300, auditDays: 365,
   codeMinutes: 10, sessionDays: 14, ageImageHours: 72, ageImageBytes: 600_000, photoBytes: 300_000,
   reportDays: 90, suspendedDays: 90, abandonedDays: 30, personKeyDays: 365, mailsPerRun: 20, mailHours: 24,
+};
+/** 規約とプライバシーポリシーに出す値。決まるまでは null にしておくと、画面に「未定」と出る。日数の3つは案 */
+export const LEGAL: { operator: string | null; address: string | null; contact: string | null; startDate: string | null; court: string | null; damagesYen: number | null; dataCountries: string | null; mailService: string; closeNoticeDays: number | null; changeNoticeDays: number | null; backupDays: number | null } = {
+  operator: null, // 運営者の名前
+  address: null, // 「運営者の住所は」に続く文。住所か「問い合わせいただければ遅れずにお答えします」
+  contact: null, // 問い合わせを受けるメールアドレス
+  startDate: null, // 施行日。例「2027年4月1日」
+  court: null, // 第一審の裁判所
+  damagesYen: null, // 軽い過失のときの賠償の上限(円)
+  dataCountries: null, // Cloudflare がデータを置く候補の国
+  mailService: 'Resend(利用するか確認中)',
+  closeNoticeDays: 30, changeNoticeDays: 14, backupDays: 7,
 };
 /** 登録できる地域。広げるときは、ここに足すだけでよい */
 export const OPEN_AREAS: readonly string[] = ['東京都', '神奈川県', '埼玉県', '千葉県'];
