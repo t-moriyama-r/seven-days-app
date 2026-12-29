@@ -20,7 +20,7 @@ export async function housekeeping(d: Deps): Promise<void> {
   await step('age', async () => {
     // 72時間たっても確かめていない書類の画像は消して、送り直してもらう
     for (const a of await all<{ id: string; user_id: string; file_key: string }>(d, "SELECT id,user_id,file_key FROM age_checks WHERE status='pending' AND submitted_at<=? LIMIT 5", now - LIMITS.ageImageHours * HOUR)) {
-      await d.db.batch([...willDrop(d, [a.file_key]), st(d, "UPDATE age_checks SET status='expired', file_key=NULL WHERE id=?", a.id), st(d, "UPDATE users SET age_status='none', seen_at=?2 WHERE id=?1 AND age_status='pending'", a.user_id, now)]);
+      await d.db.batch([...willDrop(d, [a.file_key]), st(d, "UPDATE age_checks SET status='expired', file_key=NULL, doc_type='' WHERE id=?", a.id), st(d, "UPDATE users SET age_status='none', seen_at=?2 WHERE id=?1 AND age_status='pending'", a.user_id, now)]);
       await dropFiles(d, [a.file_key]);
       const u = await userById(d, a.user_id); if (u) await mail(d, u, 'お手続きのお願い', '年齢確認が間に合いませんでした。お手数ですが、もう一度画像を送ってください。');
     }
@@ -42,7 +42,7 @@ export async function housekeeping(d: Deps): Promise<void> {
   await step('expire', () => d.db.batch([
     ...['sessions', 'login_codes', 'rate_limits'].map((t) => st(d, `DELETE FROM ${t} WHERE expires_at<=?`, now)),
     st(d, "DELETE FROM reports WHERE status='closed' AND closed_at<=?", now - LIMITS.reportDays * DAY),
-    st(d, 'DELETE FROM audit_log WHERE at<=?', now - 365 * DAY),
+    st(d, 'DELETE FROM audit_log WHERE at<=?', now - LIMITS.auditDays * DAY),
   ]));
   if (failed.length) {
     if (await rateLimit(d, 'tell:failed', 1, 12 * HOUR).catch(() => true)) await tellOperator(d, `定期の片付けの一部が失敗しました(${failed.join('、')})。記録を確かめてください。`);
