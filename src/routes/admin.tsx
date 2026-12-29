@@ -34,7 +34,7 @@ admin.post('/age/:id', async (c) => {
   const birth = String(f.birth ?? ''); let reason: string | null = null;
   if (f.do === 'ok') {
     if (!validDate(birth)) return back('生年月日を入れてください。');
-    if (!(await d.files.get(a.file_key))) return back('画像がないので、確認できません。');
+    if (!(await d.files.get(a.file_key))) return back('画像がまだ読めません。1分ほど待って、もう一度お試しください。');
     if (Number(birth.slice(0, 4)) !== a.birth_year) return back('申告した年と違います。違うときは「送り直してもらう」を選んでください。');
     if (!isAdult(birth, d.now())) { await removeMinor(d, a.person_key); await audit(d, c.get('admin'), 'age_minor', a.user_id); return back('18歳未満のため、利用を止めて、情報を消しました。'); }
   } else if (!(reason = pick(AGE_REJECT, f.reason))) return back('理由を選んでください。');

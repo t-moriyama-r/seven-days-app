@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { after, before, test } from 'node:test';
+import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
+const HOST = 'https://app.test', enc = (x) => Buffer.from(typeof x === 'string' ? x : JSON.stringify(x)).toString('base64url');
+const mails = [], RSA = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
+let mf, db, pair, other, turnstile = true;
+const jwt = async (o = {}, key = pair, head = {}) => { const h = enc({ alg: 'RS256', kid: 'k1', ...head }), p = enc({ aud: ['aud1'], iss: 'https://team1.cloudflareaccess.com', exp: Date.now() / 1000 + 600, email: 'owner@example.test', ...o }); return `${h}.${p}.${Buffer.from(await crypto.subtle.sign(RSA.name, key.privateKey, Buffer.from(`${h}.${p}`))).toString('base64url')}`; };
+before(async () => {
+  const gen = () => crypto.subtle.generateKey({ ...RSA, modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) }, true, ['sign', 'verify']); [pair, other] = await Promise.all([gen(), gen()]);
+  const jwk = { ...(await crypto.subtle.exportKey('jwk', pair.publicKey)), kid: 'k1' };
+  mf = new Miniflare(convertV4MiniflareOptions({
+    modules: true, scriptPath: process.env.WORKER, modulesRoot: '/', compatibilityDate: '2026-12-01', d1Databases: ['DB'], kvNamespaces: ['FILES'],
+    bindings: { APP_SECRET: 'x'.repeat(40), MAIL_KEY: 'k', MAIL_FROM: 'no-reply@example.test', OPERATOR_EMAIL: 'owner@example.test', ACCESS_TEAM: 'team1', ACCESS_AUD: 'aud1', TURNSTILE_SITE: 'site1', TURNSTILE_SECRET: 's' },
+    outboundService: async (req) => {
+      const u = new URL(req.url);
+      if (u.host === 'api.resend.com') { mails.push(await req.json()); return Response.json({ id: '1' }); }
+      if (u.host === 'team1.cloudflareaccess.com') return Response.json({ keys: [jwk] });
+      if (u.host === 'challenges.cloudflare.com') return Response.json({ success: turnstile });
+      return new Response('no', { status: 500 });
+    },
+  }));
+  db = await mf.getD1Database('DB');
+  const sql = readFileSync('migrations/0001_init.sql', 'utf8').replace(/--.*$/gm, ''); await db.batch(sql.split(';').map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s)));
+});
+after(() => mf.dispose());
+class Browser {
+  cookie = ''; constructor(email, ip = '192.0.2.1') { this.email = email; this.ip = ip; }
+  async req(path, form, headers = {}) {
+    const h = { 'CF-Connecting-IP': this.ip, ...(this.cookie ? { Cookie: this.cookie } : {}), ...headers }; let init = { headers: h, redirect: 'manual' };
+    if (form) { const f = new FormData(); for (const [k, v] of Object.entries(form)) f.append(k, v); const r = new Request(HOST, { method: 'POST', body: f }), body = Buffer.from(await r.arrayBuffer()); init = { ...init, method: 'POST', body, headers: { Origin: HOST, 'Content-Type': r.headers.get('content-type'), 'Content-Length': String(body.length), ...h } }; }
+    const r = await mf.dispatchFetch(HOST + path, init), set = r.headers.get('set-cookie'); if (set) { this.set = set; const v = set.split(';')[0]; this.cookie = v.endsWith('=') ? '' : v; }
+    const image = r.headers.get('content-type')?.startsWith('image/'); return { status: r.status, to: r.headers.get('location'), headers: r.headers, text: image ? `(画像${(await r.arrayBuffer()).byteLength})` : await r.text() };
+  }
+  async login() { const r = await this.req('/login', { email: this.email, 'cf-turnstile-response': 't' }), ticket = r.text.match(/name="ticket" value="([^"]+)"/)?.[1], code = mails.findLast((m) => m.to[0] === this.email)?.text.match(/\d{6}/)?.[0]; return this.req('/login/verify', { email: this.email, ticket, code }); }
+}
+const jpeg = () => { const b = new Uint8Array(400); b.set([0xff, 0xd8, 0xff, 0xdb, 0, 4, 0, 0, 0xff, 0xda, 0, 2]); b.set([0xff, 0xd9], 398); return new File([b], 'a.jpg', { type: 'image/jpeg' }); };
+const admin = async (path, form) => new Browser('').req(path, form, { 'Cf-Access-Jwt-Assertion': await jwt() });
+async function person(name, gender, email) {
+  const p = new Browser(email); assert.equal((await p.login()).to, '/home'); await p.req('/start/basic', { gender, birth_year: '1996', area: '東京都', single: '1', adult: '1', terms: '1', keep: '1' }); await p.req('/start/profile', { nickname: name, job: '会社員', about: '' });
+  await p.req('/start/age', { doc_type: '運転免許証', image: jpeg() }); const a = await db.prepare("SELECT id,user_id FROM age_checks WHERE status='pending'").first(); p.id = a.user_id;
+  assert.equal((await admin(`/admin/age/${a.id}/image`)).status, 200); assert.equal((await admin(`/admin/age/${a.id}`, { do: 'ok', birth: '1996-04-01' })).to, '/admin/age'); assert.equal((await p.req('/home')).to, '/search'); return p;
+}
+test('C1 登録から、マッチ、会話、7日で消えるまでが、Cloudflareと同じ環境で動く', async () => {
+  const a = await person('あや', '女性', 'a@example.test'), b = await person('けんた', '男性', 'b@example.test');
+  assert.match((await a.req('/search')).text, /けんた/); await a.req(`/u/${b.id}/like`, { from: '/search' }); const to = (await b.req(`/u/${a.id}/like`, { from: '/likes' })).to; assert.match(to, /new-match$/); const id = to.split('/')[2];
+  await a.req(`/talk/${id}`, { body: '土曜はどうですか' }); assert.match((await b.req(`/talk/${id}`)).text, /土曜はどうですか/); assert.equal((await b.req(`/talk/${id}/new?after=99&state=00`)).status, 204); await b.req(`/talk/${id}`, { body: 'はい' });
+  await b.req('/me/photo', { image: jpeg() }); const ph = await db.prepare('SELECT file_key FROM photos').first(); await admin(`/admin/photos/${b.id}`, { do: 'ok', seen: ph.file_key }); assert.equal((await a.req(`/photo/${b.id}`)).text, '(画像400)');
+  assert.match((await admin('/admin')).text, /はじめ/); await a.req(`/talk/${id}/met`, {}); assert.equal((await b.req(`/talk/${id}/new?after=99&state=00`)).status, 205);
+  await db.prepare('UPDATE matches SET created_at=created_at-604800000, expires_at=expires_at-604800000').run(); assert.equal((await a.req(`/talk/${id}`)).status, 404); assert.doesNotMatch((await a.req('/search')).text, /けんた/);
+  const w = await mf.getWorker(); assert.equal((await w.scheduled({ cron: '*/5 * * * *' })).outcome, 'ok'); assert.equal((await db.prepare('SELECT end_reason FROM matches').first()).end_reason, 'expired');
+  await a.req(`/report/${id}`, { category: 'そのほか', talk: '1' }); assert.ok(mails.some((m) => m.to[0] === 'owner@example.test' && /通報/.test(m.text)));
+  await db.prepare('UPDATE matches SET ended_at=ended_at-2592000000').run(); await w.scheduled({ cron: '*/5 * * * *' }); assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM messages').first()).n, 0); assert.equal((await db.prepare('SELECT SUM(n) AS n FROM stats').first()).n, 3);
+  await b.req('/me/leave', {}); assert.equal((await (await mf.getKVNamespace('FILES')).list()).keys.length, 0); assert.equal((await b.req('/home')).to, '/login');
+});
+test('C2 ログインの印は、画面の中の仕組みから読めず、ほかのサイトに送られない', async () => { const p = new Browser('c@example.test', '192.0.2.9'); await p.login(); assert.match(p.set, /^__Host-s=[\w-]{40,}; Max-Age=1209600; Path=\/; HttpOnly; Secure; SameSite=Lax$/); });
+test('C3 ほかのサイトからの操作と、大きすぎる送信を断る', async () => {
+  const p = new Browser('d@example.test', '192.0.2.8'); await p.login();
+  for (const Origin of ['https://evil.example', 'null']) assert.equal((await p.req('/me/leave', {}, { Origin })).status, 403); assert.equal((await p.req('/home')).to, '/start/basic');
+  const raw = async (site) => (await mf.dispatchFetch(HOST + '/login', { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': '7', ...(site ? { 'Sec-Fetch-Site': site } : {}) }, body: 'email=x' })).status; // Origin を付けないブラウザー
+  assert.deepEqual([await raw('same-origin'), await raw('same-site'), await raw('cross-site'), await raw()], [400, 403, 403, 403]);
+  assert.equal((await p.req('/start/age', { image: new File([new Uint8Array(1_100_000)], 'a.jpg') })).status, 413);
+});
+test('C4 運営の画面は、正しい署名がなければ開かない', async () => {
+  const t = async (o, k, h) => (await new Browser('').req('/admin', undefined, { 'Cf-Access-Jwt-Assertion': await jwt(o, k, h) })).status; assert.equal(await t(), 200); assert.equal((await new Browser('').req('/admin')).status, 404);
+  assert.equal(await t({ aud: ['other'] }), 404); assert.equal(await t({ exp: Date.now() / 1000 - 1 }), 404); assert.equal(await t({ iss: 'https://evil.cloudflareaccess.com' }), 404); assert.equal(await t({}, other), 404); assert.equal(await t({}, pair, { alg: 'none' }), 404); assert.equal(await t({}, pair, { kid: 'zz' }), 404);
+});
+test('C5 人の操作と確かめられなければ、確認コードを送らない', async () => { const n = mails.length, p = new Browser('e@example.test', '192.0.2.7'); assert.match((await p.req('/login')).headers.get('content-security-policy'), /frame-src https:\/\/challenges/); turnstile = false; assert.equal((await p.req('/login', { email: p.email, 'cf-turnstile-response': 't' })).status, 400); turnstile = true; assert.equal((await p.req('/login', { email: p.email })).status, 400); assert.equal(mails.length, n); });
+test('C6 暗号化されていない接続は、https に送る', async () => { const r = await mf.dispatchFetch('http://app.test/login?x=1', { redirect: 'manual' }); assert.equal(r.status, 308); assert.equal(r.headers.get('location'), 'https://app.test/login?x=1'); });
