@@ -4,6 +4,7 @@ import { ageOf, cleanJpeg, dayLabel, jstDay, pick, timeLabel } from '../core/uti
 import { DAY, DOC_TYPES, LIMITS, OPEN_AREAS, OTHER_AREAS, OUTSIDE, REPORT } from '../core/config.ts';
 import { all, dropFiles, dropped, kept, one, putFile, rateLimit, readFile, run, st, tellOperator, willDropOf } from '../core/db.ts';
 import type { AppEnv, C, Deps, User } from '../core/deps.ts';
+import { changesSince, TERMS } from '../core/terms.ts';
 import { checkMessage, checkProfile } from '../core/moderation.ts';
 import { CARD, FROM, keepApart, nextCard, visibleCard, VISIBLE, type Card } from '../core/people.ts';
 import { block, end, endedMatch, endedMatches, leave, like, markRead, matchFor, matchWith, messages, met, myMatches, report, send, unread, type Match, type Msg } from '../week/match.ts';
@@ -14,13 +15,17 @@ export const member = new Hono<AppEnv>();
 const go = (c: C, to: string) => c.redirect(to, 303);
 const text = (v: unknown, max: number) => String(v ?? '').replace(/\r\n?/g, '\n').trim().slice(0, max);
 const gone = (c: C, title = '見つかりません', body = '終わったか、表示できない相手です。') => c.html(<Page title={title}><Head title={title} back="/talk" /><main class="pad"><Empty title={title}><p>{body}</p><a class="btn line" href="/talk">チャットの一覧へ</a></Empty></main></Page>, 404);
+/** 登録のあとに規約が変わり、まだ同意し直していない人か */
+const mustAgree = (u: User) => stageOf(u) !== 'basic' && u.agreed_terms < TERMS;
 member.use('*', async (c, next) => {
   const u = await sessionUser(c.get('deps'), c.get('deps').session.read(c));
   if (!u) return go(c, '/login');
   c.set('user', u);
   const stage = stageOf(u), path = c.req.path;
+  if (/^\/(agree|logout|me\/leave)$/.test(path)) return next();
+  if (mustAgree(u)) return askAgain(c);
   // 年齢の確認が済むまでは、登録の続きと退会だけを使える
-  if (stage !== 'ready' && !/^\/(home|logout|start\/|me\/leave$)/.test(path)) return go(c, '/home');
+  if (stage !== 'ready' && !/^\/(home|start\/)/.test(path)) return go(c, '/home');
   return next();
 });
 const HOME = { basic: '/start/basic', profile: '/start/profile', age: '/start/age', waiting: '/start/status', ready: '/search' } as const;
@@ -31,6 +36,35 @@ async function badges(d: Deps, u: User) {
   return { likes, talk: await unread(d, u.id) };
 }
 
+// ---- 規約の同意 ----
+const Consents = () => <>
+  <label class="agree"><input type="checkbox" name="terms" value={TERMS} required /><span><a href="/terms" target="_blank">利用規約</a>と<a href="/privacy" target="_blank">プライバシーポリシー</a>に同意します。</span></label>
+  <label class="agree"><input type="checkbox" name="keep" value="1" required /><span>消えた会話を、通報に備えて運営側で30日残すことに同意します。</span></label>
+  <label class="agree"><input type="checkbox" name="check" value="1" required /><span>メッセージを送る前に、禁止の内容がないかを機械で確かめることに同意します。</span></label></>;
+/** 3つとも同意したか。開いたままの古い画面から送られた、前の規約への同意は数えない */
+const consented = (f: Record<string, unknown>) => f.terms === String(TERMS) && f.keep === '1' && f.check === '1';
+const NOT_ALL = 'すべての確認にチェックを入れてください。';
+/** 同意のあとに戻る先。このサイトの中だけ */
+const inside = (v: unknown) => (typeof v === 'string' && /^\/(?!\/)[\w\-/?=&]*$/.test(v) ? v : '/home');
+/** 規約が変わっていたら、同意の画面へ送る。いた画面を覚えておく */
+function askAgain(c: C) {
+  const post = c.req.method === 'POST', path = c.req.path;
+  if (/^\/talk\/[^/]+\/new$/.test(path)) return c.body(null, 205); // 開いたままの会話は、書きかけの文がなければ読み直す
+  const at = post ? URL.parse(c.req.header('referer') ?? '') : new URL(c.req.url), to = `/agree?to=${encodeURIComponent(inside(at && at.pathname + at.search))}${post ? '&undone=1' : ''}`;
+  return post && /^\/(start\/age|me\/photo)$/.test(path) ? c.json({ to }) : go(c, to); // 画像は、画面の中の仕組みが送ってくる
+}
+const Agree = (c: C, to: string, error?: string, status: 200 | 400 = 200) => c.html(<Page title="規約が変わりました"><Head title="規約が変わりました" /><main class="pad"><Flash text={error} bad />
+  <p>変わったところを読んで、同意すると続けて使えます。</p><ul class="notes">{changesSince(c.get('user').agreed_terms).map((x) => <li>{x}</li>)}</ul>
+  <form class="form" method="post" action="/agree"><input type="hidden" name="to" value={to} /><Consents /><button class="btn wide">同意して続ける</button></form>
+  <p class="note">この画面で止まっている間も、マッチの7日は進みます。</p>
+  <form method="post" action="/logout"><button class="btn line wide">ログアウト</button></form><p class="note">同意しないときは、<a href="/me/leave">退会</a>できます。</p></main></Page>, status);
+member.get('/agree', (c) => { const to = inside(c.req.query('to')); return mustAgree(c.get('user')) ? Agree(c, to, c.req.query('undone') ? 'いまの操作は、まだ終わっていません。同意したあとに、もう一度お試しください。' : undefined) : go(c, to); });
+member.post('/agree', async (c) => {
+  const d = c.get('deps'), u = c.get('user'), f = await c.req.parseBody(), to = inside(f.to); if (!mustAgree(u)) return go(c, to);
+  if (!consented(f)) return Agree(c, to, NOT_ALL, 400);
+  await run(d, 'UPDATE users SET agreed_terms=?, agreed_at=? WHERE id=?', TERMS, d.now(), u.id); return go(c, to);
+});
+
 // ---- 登録 ----
 const Basic = (c: C, error?: string) => c.html(<Page title="基本の情報"><Head title="基本の情報" /><main class="pad"><Prog on={0} /><Flash text={error} bad />
   <form class="form" method="post" action="/start/basic">
@@ -39,9 +73,7 @@ const Basic = (c: C, error?: string) => c.html(<Page title="基本の情報"><He
     <label for="area">住んでいる地域</label><Options name="area" all={[...OPEN_AREAS, OUTSIDE]} /><p class="note">会いやすいように、いまは首都圏だけで始めています。</p>
     <label class="agree"><input type="checkbox" name="single" value="1" required /><span>独身です。</span></label>
     <label class="agree"><input type="checkbox" name="adult" value="1" required /><span>18歳以上です。</span></label>
-    <label class="agree"><input type="checkbox" name="terms" value="1" required /><span><a href="/terms">利用規約</a>と<a href="/privacy">プライバシーポリシー</a>に同意します。</span></label>
-    <label class="agree"><input type="checkbox" name="keep" value="1" required /><span>消えた会話を、通報に備えて運営側で30日残すことに同意します。</span></label>
-    <button class="btn wide">次へ</button></form></main></Page>, error ? 400 : 200);
+    <Consents /><button class="btn wide">次へ</button></form></main></Page>, error ? 400 : 200);
 member.get('/start/basic', (c) => (stageOf(c.get('user')) === 'basic' ? Basic(c) : go(c, '/home')));
 member.post('/start/basic', async (c) => {
   const d = c.get('deps'), u = c.get('user'), f = await c.req.parseBody(); if (stageOf(u) !== 'basic') return go(c, '/home');
@@ -50,8 +82,8 @@ member.post('/start/basic', async (c) => {
   if (!g || !Number.isInteger(y) || !pick(OPEN_AREAS, f.area)) return Basic(c, '入力していないところがあります。');
   if (age < 18) return Basic(c, '18歳未満の方はこのサイトを利用できません。');
   if (age > 100) return Basic(c, '生まれた年を確かめてください。');
-  if (f.single !== '1' || f.adult !== '1' || f.terms !== '1' || f.keep !== '1') return Basic(c, '4つの確認にチェックを入れてください。');
-  await run(d, 'UPDATE users SET gender=?, birth_year=?, area=?, agreed_at=? WHERE id=? AND gender IS NULL', g, y, String(f.area), d.now(), u.id);
+  if (f.single !== '1' || f.adult !== '1' || !consented(f)) return Basic(c, NOT_ALL);
+  await run(d, 'UPDATE users SET gender=?, birth_year=?, area=?, agreed_at=?, agreed_terms=? WHERE id=? AND gender IS NULL', g, y, String(f.area), d.now(), TERMS, u.id);
   await run(d, 'DELETE FROM waitlist WHERE email_hash=?', u.email_hash); // 登録できたので、知らせる必要がなくなった
   return go(c, '/home');
 });
@@ -86,7 +118,7 @@ member.get('/start/age', async (c) => {
   const last = await one<{ status: string; reason: string | null }>(c.get('deps'), 'SELECT status,reason FROM age_checks WHERE user_id=? ORDER BY submitted_at DESC LIMIT 1', c.get('user').id);
   return c.html(<Page title="年齢確認"><Head title="年齢確認" /><main class="pad"><Prog on={2} />
     <Flash text={last?.status === 'rejected' ? `確認できませんでした。${last.reason}。もう一度送ってください。` : last?.status === 'expired' ? '時間内に確認できませんでした。もう一度送ってください。' : null} bad />
-    <p>18歳以上であることを、運営が書類の画像で確かめます。</p>
+    <p>18歳以上であることを、運営が書類の画像で確かめます。18歳未満の方は利用できません。</p>
     <div class="docguide"><div><h3>見えるようにする</h3><ul><li>生年月日</li><li>書類の名前</li><li>発行元</li></ul></div><div><h3>黒く塗る</h3><ul><li>氏名、住所</li><li>顔写真</li><li>番号</li></ul></div></div>
     <form class="form" data-mask="/start/age"><label for="doc_type">書類の種類</label><Options name="doc_type" all={DOC_TYPES} />
       <label class="btn line filebtn" for="doc_file"><Icon n="camera" />画像を選ぶ<input type="file" id="doc_file" name="doc_file" accept="image/jpeg,image/png,image/webp" /></label>

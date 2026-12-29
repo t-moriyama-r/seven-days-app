@@ -39,6 +39,8 @@ npm run dev
 
 登録できる地域は `src/core/config.ts` の `OPEN_AREAS` で決めています。
 
+利用規約かプライバシーポリシーの中身を変えたら、`src/core/terms.ts` に変わったところを1行足します。足すと、会員が次に開いたときに同意の画面が出ます。
+
 ## ブランチ
 
 変更は `develop` に向けたPull Requestで取り込みます。`release` は公開用です。

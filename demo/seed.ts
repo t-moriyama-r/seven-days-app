@@ -4,6 +4,7 @@ import { randomId, unb64 } from '../src/core/crypto.ts';
 import { run } from '../src/core/db.ts';
 import type { Deps } from '../src/core/deps.ts';
 import { visibleCard } from '../src/core/people.ts';
+import { TERMS } from '../src/core/terms.ts';
 import { like, met, report, send } from '../src/week/match.ts';
 import { housekeeping } from '../src/cron.ts';
 
@@ -22,7 +23,7 @@ export async function seed(d: Deps, pics: Pics): Promise<{ sessions: Record<stri
   const real = d.now, t0 = real(), ids: Record<string, string> = {};
   const user = async (key: string, g: 'f' | 'm', year: number, area: string, age: string) => {
     const id = randomId(), email = `${key}@example.com`; ids[key] = id;
-    await run(d, 'INSERT INTO users (id,person_key,email_hash,email_enc,gender,birth_year,area,age_status,agreed_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)', id, await d.keys.hash('person', email), await d.keys.hash('email', email), await d.keys.seal('email:' + id, email), g, year, area, age, t0 - 20 * DAY, t0 - 20 * DAY - Object.keys(ids).length);
+    await run(d, 'INSERT INTO users (id,person_key,email_hash,email_enc,gender,birth_year,area,age_status,agreed_at,agreed_terms,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)', id, await d.keys.hash('person', email), await d.keys.hash('email', email), await d.keys.seal('email:' + id, email), g, year, area, age, t0 - 20 * DAY, TERMS, t0 - 20 * DAY - Object.keys(ids).length);
   };
   const photo = async (key: string, pic: string, status: string) => { const k = 'photo/' + randomId(); await d.files.put(k, await d.keys.sealBytes(k, unb64(pics.people[pic]!))); await run(d, 'INSERT INTO photos (user_id,file_key,status,created_at) VALUES (?,?,?,?)', ids[key]!, k, status, t0 - DAY); };
   for (const [g, list] of [['f', F], ['m', M]] as const) for (const [key, name, year, area, job, about, pic] of list) {
