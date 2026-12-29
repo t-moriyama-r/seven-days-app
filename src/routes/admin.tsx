@@ -1,16 +1,16 @@
 import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
 import { userById } from '../core/auth.ts';
-import { AGE_REJECT } from '../core/config.ts';
+import { AGE_REJECT, DAY, LIMITS } from '../core/config.ts';
 import { all, audit, dropFiles, mail, one, readFile, run, st, willDrop } from '../core/db.ts';
 import type { AppEnv } from '../core/deps.ts';
 import { dayLabel, isAdult, pick, timeLabel, validDate } from '../core/util.ts';
-import { removeMinor, suspendPerson } from '../week/match.ts';
+import { restore, stopMinor, stoppedMember, stoppedMembers, suspendPerson, type Stopped } from '../week/match.ts';
 import { Empty, Flash, Options, Page } from '../views/ui.tsx';
 
 export const admin = new Hono<AppEnv>();
 admin.use('*', async (c, next) => { const who = await c.get('deps').admin(c); if (!who) return c.notFound(); c.set('admin', who); return next(); });
-const Adm = ({ title, on, children }: { title: string; on: string; children?: Child }) => <Page title={title} wide cls="adm"><header class="admhead"><b>運営</b><nav>{[['/admin', 'はじめ'], ['/admin/age', '年齢確認'], ['/admin/photos', '写真'], ['/admin/reports', '通報']].map(([h, t]) => <a href={h} class={h === on ? 'on' : ''}>{t}</a>)}</nav></header><main class="pad"><h1>{title}</h1>{children}</main></Page>;
+const Adm = ({ title, on, children }: { title: string; on: string; children?: Child }) => <Page title={title} wide cls="adm"><header class="admhead"><b>運営</b><nav>{[['/admin', 'はじめ'], ['/admin/age', '年齢確認'], ['/admin/photos', '写真'], ['/admin/reports', '通報'], ['/admin/members', '止めている会員'], ['/admin/log', '操作の記録']].map(([h, t]) => <a href={h} class={h === on ? 'on' : ''}>{t}</a>)}</nav></header><main class="pad"><h1>{title}</h1>{children}</main></Page>;
 const at = (ms: number) => `${dayLabel(ms)} ${timeLabel(ms)}`;
 admin.get('/', async (c) => {
   const d = c.get('deps'), n = await one<{ age: number; photo: number; report: number; f: number; m: number; wait: number }>(d, `SELECT (SELECT COUNT(*) FROM age_checks WHERE status='pending') AS age, (SELECT COUNT(*) FROM photos WHERE status='pending') AS photo, (SELECT COUNT(*) FROM reports WHERE status='open') AS report,
@@ -36,7 +36,7 @@ admin.post('/age/:id', async (c) => {
     if (!validDate(birth)) return back('生年月日を入れてください。');
     if (!(await d.files.get(a.file_key))) return back('画像がまだ読めません。1分ほど待って、もう一度お試しください。');
     if (Number(birth.slice(0, 4)) !== a.birth_year) return back('申告した年と違います。違うときは「送り直してもらう」を選んでください。');
-    if (!isAdult(birth, d.now())) { await removeMinor(d, a.person_key); await audit(d, c.get('admin'), 'age_minor', a.user_id); return back('18歳未満のため、利用を止めて、情報を消しました。'); }
+    if (!isAdult(birth, d.now())) { await stopMinor(d, a.person_key); await audit(d, c.get('admin'), 'age_minor', a.user_id); return back('18歳未満のため、利用を止めて、情報を消しました。'); }
   } else if (!(reason = pick(AGE_REJECT, f.reason))) return back('理由を選んでください。');
   const ok = f.do === 'ok', done = ok ? 'approved' : 'rejected';
   await d.db.batch([...willDrop(d, [a.file_key]), st(d, 'UPDATE age_checks SET status=?, reason=?, file_key=NULL WHERE id=?', done, reason, id), st(d, 'UPDATE users SET age_status=?, seen_at=? WHERE id=?', done, d.now(), a.user_id)]);
@@ -63,7 +63,39 @@ admin.get('/reports/:id', async (c) => {
 admin.post('/reports/:id', async (c) => {
   const d = c.get('deps'), f = await c.req.parseBody(), r = await one<Rep>(d, `${REP} WHERE r.id=? AND r.status='open'`, c.req.param('id')); if (!r) return c.redirect('/admin/reports', 303);
   const act = ({ none: '問題なし', done: 'すでに止めていた', stop: '利用を止めた', minor: '18歳未満のため止めた' } as Record<string, string>)[String(f.do)]; if (!act) return c.redirect(`/admin/reports/${r.id}`, 303);
-  if (f.do === 'stop') await suspendPerson(d, r.target_key); if (f.do === 'minor') await removeMinor(d, r.target_key);
+  if (f.do === 'stop') await suspendPerson(d, r.target_key); if (f.do === 'minor') await stopMinor(d, r.target_key);
   await run(d, "UPDATE reports SET status='closed', action=?, closed_at=? WHERE id=?", act, d.now(), r.id); await audit(d, c.get('admin'), 'report_' + f.do, r.id);
   return c.redirect('/admin/reports', 303);
+});
+
+// ---- 止めている会員と、操作の記録。会話、書類、メールアドレスは、ここでは読み出さない ----
+const PAGE = 50;
+const skip = (p: string | undefined) => (/^[1-9]\d{0,5}$/.test(p ?? '') ? Number(p) - 1 : 0) * PAGE;
+/** 1件多く読んで、続きがあるかを見る */
+const Pager = ({ path, from, more }: { path: string; from: number; more: boolean }) => <div class="actions">{from ? <a class="btn line small" href={`${path}?p=${from / PAGE}`}>新しいものへ</a> : null}{more ? <a class="btn line small" href={`${path}?p=${from / PAGE + 2}`}>古いものへ</a> : null}</div>;
+const nameOf = (m: Stopped) => (m.nickname ? `${m.nickname}さん` : 'プロフィールのない会員');
+const Why = ({ m, now }: { m: Stopped; now: number }) => <>{at(m.suspended_at)}に停止、理由は{m.category ? `「${m.category}」の通報` : '記録なし'}、あと{Math.ceil((m.suspended_at + LIMITS.suspendedDays * DAY - now) / DAY)}日で情報が消えます</>;
+admin.get('/members', async (c) => {
+  const d = c.get('deps'), from = skip(c.req.query('p')), list = await stoppedMembers(d, PAGE + 1, from);
+  return c.html(<Adm title="止めている会員" on="/admin/members"><Flash text={c.req.query('ok') ? '停止を解きました。' : null} /><Flash text={c.req.query('e')} bad /><p class="note">18歳未満として止めた人は、ここには出ません。停止も解けません。</p>
+    {list.length ? <ul class="plain">{list.slice(0, PAGE).map((m) => <li><div><b>{nameOf(m)}</b><small><Why m={m} now={d.now()} /></small></div><a class="btn line small" href={`/admin/members/${m.id}`}>停止を解く</a></li>)}</ul> : <Empty title="止めている会員はいません" />}<Pager path="/admin/members" from={from} more={list.length > PAGE} /></Adm>);
+});
+admin.get('/members/:id', async (c) => {
+  const d = c.get('deps'), m = await stoppedMember(d, c.req.param('id')); if (!m) return c.notFound();
+  return c.html(<Adm title={`${nameOf(m)}の停止を解く`} on="/admin/members"><Flash text={c.req.query('e')} bad /><p><Why m={m} now={d.now()} />。</p><p class="note">解くと、同じメールアドレスでまた使えます。停止で終わったマッチは戻りません。</p>
+    <form class="form" method="post" action={`/admin/members/${m.id}`} data-confirm={`${nameOf(m)}の停止を解きますか。また使えるようになります。`}><label for="why">停止を解く理由</label><input id="why" name="why" maxlength={200} required /><p class="note">理由は操作の記録に1年残ります。ニックネーム、連絡先、会話の中身など、会員の情報は書かないでください。</p><button class="btn">停止を解く</button></form></Adm>);
+});
+admin.post('/members/:id', async (c) => {
+  const d = c.get('deps'), id = c.req.param('id'), why = String((await c.req.parseBody()).why ?? '').trim().slice(0, 200), back = (to: string, e: string) => c.redirect(`${to}?e=${encodeURIComponent(e)}`, 303);
+  if (!why) return back(`/admin/members/${encodeURIComponent(id)}`, '理由を書いてください。');
+  return (await restore(d, id, c.get('admin'), why)) ? c.redirect('/admin/members?ok=1', 303) : back('/admin/members', 'この会員の停止は解けません。ほかの人が先に処理したか、期限が過ぎています。');
+});
+const DID: Record<string, string> = {
+  age_image: '書類の画像を開いた', age_approved: '年齢を確認した', age_rejected: '書類の送り直しを頼んだ', age_minor: '書類で18歳未満と分かり、止めて情報を消した', photo_ok: '写真を公開した', photo_no: '写真を公開しなかった',
+  report_open: '通報を開いた', report_none: '通報を問題なしにした', report_done: '通報を確認済みにした', report_stop: '通報を受けて利用を止めた', report_minor: '通報で18歳未満と分かり、止めて情報を消した', member_restore: '停止を解いた',
+};
+admin.get('/log', async (c) => {
+  const from = skip(c.req.query('p')), list = await all<{ actor: string; action: string; target: string | null; at: number; note: string | null }>(c.get('deps'), 'SELECT * FROM audit_log ORDER BY seq DESC LIMIT ? OFFSET ?', PAGE + 1, from);
+  return c.html(<Adm title="操作の記録" on="/admin/log"><p class="note">新しい順に{PAGE}件ずつ出します。1年で消えます。番号は、対象を見分けるための先頭の6文字です。</p>
+    {list.length ? <ul class="plain">{list.slice(0, PAGE).map((r) => <li><div><b>{DID[r.action] ?? `そのほかの操作(${r.action})`}</b>{r.note ? <p>理由: {r.note}</p> : null}<small>{at(r.at)}、{r.actor.split('@')[0]}{r.target ? `、番号 ${r.target.slice(0, 6)}` : ''}</small></div></li>)}</ul> : <Empty title="記録はありません" />}<Pager path="/admin/log" from={from} more={list.length > PAGE} /></Adm>);
 });
