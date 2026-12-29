@@ -38,7 +38,10 @@ npm run dev
 | `src/routes/` | 画面。`public.tsx`、`member.tsx`、`admin.tsx` |
 | `migrations/` | データベースの表 |
 | `demo/` | ブラウザーの中だけで動かす試作版 |
+| `scripts/` | 組み立て、検査、手元で動かす道具。`restore.mjs` と `closed.ts` は、控えから戻すときに使う |
 | `test/` | 時計を進めて確かめるテストと、Chromeで開いて確かめるテスト。番号は [設計](docs/design.md) と対応する |
+
+データの控えと戻し方は [docs/backup.md](docs/backup.md) にあります。`npm run test:restore` で、手元で最後まで確かめられます。
 
 登録できる地域は `src/core/config.ts` の `OPEN_AREAS` で決めています。
 
