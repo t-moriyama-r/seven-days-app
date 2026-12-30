@@ -16,13 +16,14 @@ export function start(root: Document | ShadowRoot, net: Net): () => void {
     b('やめる', 'btn line', () => d.close()); b('進む', 'btn', () => { f.dataset.ok = '1'; d.close(); f.requestSubmit(); delete f.dataset.ok; });
     d.appendChild(p); d.appendChild(row); f.parentElement!.insertBefore(d, f.nextSibling); d.onclose = () => d.remove(); d.showModal();
   }, true);
+  /** 画面を変えずに送る。送れなければ理由を出し、入れたものを残して、もう一度送れるようにする */
   const upload = (f: HTMLFormElement, url: string, make: () => Promise<FormData>) => {
-    const btn = f.querySelector<HTMLButtonElement>('button:not([type=button])')!, err = f.querySelector<HTMLElement>('[data-error]')!, fail = (t: string) => { err.textContent = t; err.hidden = false; };
+    const btn = f.querySelector<HTMLButtonElement>('button:not([type=button])')!, err = f.querySelector<HTMLElement>('[data-error]')!, box = f.querySelector('textarea'), fail = (t: string) => { err.textContent = t; err.hidden = false; };
     f.addEventListener('submit', async (e) => {
-      e.preventDefault(); e.stopImmediatePropagation(); btn.disabled = true; err.hidden = true;
-      try { const j = (await (await net.post(url, await make())).json()) as { to?: string; error?: string }; if (j.to) return net.go(j.to); fail(j.error ?? '送れませんでした。'); }
-      catch (x) { fail(x instanceof Error && /[ぁ-ん]/.test(x.message) ? x.message : '送れませんでした。通信の状態を確かめてください。'); }
-      btn.disabled = false;
+      e.preventDefault(); e.stopImmediatePropagation(); if (btn.disabled) return; btn.disabled = true; err.hidden = true; if (box) box.readOnly = true;
+      try { const j = (await (await net.post(url, await make())).json().catch(() => ({}))) as { to?: string; error?: string }; if (j.to) return net.go(j.to); fail(j.error ?? '送れませんでした。少し待って、もう一度送ってください。'); }
+      catch (x) { fail(x instanceof Error && /[ぁ-ん]/.test(x.message) ? x.message : '通信が切れました。もう一度送ってください。'); }
+      btn.disabled = false; if (box) box.readOnly = false;
     }, true);
     return { btn, fail };
   };
@@ -74,6 +75,7 @@ export function start(root: Document | ShadowRoot, net: Net): () => void {
     const t = setInterval(() => void check(), 20_000); document.addEventListener('visibilitychange', check);
     stops.push(() => { clearInterval(t); document.removeEventListener('visibilitychange', check); }); requestAnimationFrame(down);
   }
+  for (const f of $$<HTMLFormElement>('.composer')) upload(f, f.getAttribute('action')!, async () => new FormData(f)); // 番号も一緒に送るので、もう一度送っても1通だけ届く
   for (const t of $$<HTMLTextAreaElement>('.composer textarea')) t.addEventListener('input', () => { t.style.height = 'auto'; t.style.height = `${Math.min(140, t.scrollHeight + 2)}px`; });
   return () => stops.forEach((s) => s());
 }

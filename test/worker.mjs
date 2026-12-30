@@ -61,6 +61,18 @@ test('C3 ほかのサイトからの操作と、大きすぎる送信を断る',
   assert.deepEqual([await raw('same-origin'), await raw('same-site'), await raw('cross-site'), await raw()], [400, 403, 403, 403]);
   assert.equal((await p.req('/start/age', { image: new File([new Uint8Array(1_100_000)], 'a.jpg') })).status, 413);
 });
+test('C7 断る画面も、アプリの見た目と守りの設定がそろい、次にすることを1つ示す', async () => {
+  const p = new Browser('g@example.test', '192.0.2.6'), big = { image: new File([new Uint8Array(1_100_000)], 'a.jpg') }, put = async () => { const r = await mf.dispatchFetch(HOST + '/me', { method: 'PUT', body: 'x' }); return { status: r.status, headers: r.headers, text: await r.text() }; };
+  for (const [r, status, title, to] of [[await p.req('/login', {}, { Origin: 'https://evil.example' }), 403, 'ほかのサイトからは操作できません', '/'], [await put(), 405, 'この操作はできません', '/'], [await p.req('/me/photo', big, { Referer: HOST + '/me/photo' }), 413, '送る内容が大きすぎます', '/me/photo'], [await p.req('/me/photo', big, { Referer: 'https://evil.example//x' }), 413, '送る内容が大きすぎます', '/']]) {
+    assert.equal(r.status, status); assert.ok(r.text.includes(`<h1>${title}</h1>`) && r.text.includes('/app.css')); assert.deepEqual([...r.text.matchAll(/<a [^>]*href="([^"]*)"/g)].map((m) => m[1]), [to]); assert.match(r.headers.get('content-security-policy'), /default-src 'none'/); assert.equal(r.headers.get('cache-control'), 'no-store');
+  }
+  assert.equal((await put()).headers.get('allow'), 'GET, HEAD, POST');
+});
+test('C8 同じ送信が同時に何回届いても、メッセージは1通だけ残る', async () => {
+  const a = await person('みお', '女性', 'h@example.test'), b = await person('そうた', '男性', 'i@example.test'); await a.req(`/u/${b.id}/like`, { from: '/search' }); const url = (await b.req(`/u/${a.id}/like`, { from: '/likes' })).to.replace('/new-match', '');
+  const no = (await a.req(url)).text.match(/name="no" value="([^"]+)"/)[1], rs = await Promise.all(Array.from({ length: 5 }, () => a.req(url, { body: '土曜はどうですか', no }, { Accept: 'application/json' }))); for (const r of rs) assert.deepEqual(JSON.parse(r.text), { to: url });
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM messages WHERE match_id=?').bind(url.split('/')[2]).first()).n, 1);
+});
 test('C4 運営の画面は、正しい署名がなければ開かない', async () => {
   const t = async (o, k, h) => (await new Browser('').req('/admin', undefined, { 'Cf-Access-Jwt-Assertion': await jwt(o, k, h) })).status; assert.equal(await t(), 200); assert.equal((await new Browser('').req('/admin')).status, 404);
   assert.equal(await t({ aud: ['other'] }), 404); assert.equal(await t({ exp: Date.now() / 1000 - 1 }), 404); assert.equal(await t({ iss: 'https://evil.cloudflareaccess.com' }), 404); assert.equal(await t({}, other), 404); assert.equal(await t({}, pair, { alg: 'none' }), 404); assert.equal(await t({}, pair, { kid: 'zz' }), 404);
