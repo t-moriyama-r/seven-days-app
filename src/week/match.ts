@@ -1,8 +1,9 @@
 import { DAY, LIMITS } from '../core/config.ts';
 import { randomId } from '../core/crypto.ts';
-import { all, dropFiles, dropped, one, rateLimit, run, st, tellOperator, willDropOf } from '../core/db.ts';
+import { all, dropFiles, dropped, one, queueStop, rateLimit, run, sendStop, st, tellOperator, willDropOf } from '../core/db.ts';
 import type { Deps, User } from '../core/deps.ts';
 import { FROM, keepApart, type Card } from '../core/people.ts';
+import { stopText, type Notice } from '../core/stop.ts';
 import { jstDay } from '../core/util.ts';
 import { alive, endedAt, KEEP_MS, MATCH_MS } from './rules.ts';
 
@@ -108,26 +109,29 @@ export async function leave(d: Deps, id: string, waitlistToo = true): Promise<vo
   await dropFiles(d, dropped(r[0]));
 }
 /** 運営が止める。退会と登録し直しで逃げられないよう、同じアドレスのいまの登録もすべて止める。
- *  登録し直しを断る印を先に書いてから、使用中の登録を探す。同時に停止が解かれても、解いたあとの登録を見つけて止めるので、印だけが残ることはない */
-export async function suspendPerson(d: Deps, key: string): Promise<void> {
+ *  登録し直しを断る印を先に書いてから、使用中の登録を探す。同時に停止が解かれても、解いたあとの登録を見つけて止めるので、印だけが残ることはない。
+ *  tell は、本人に知らせる理由と、止めた運営の人 */
+export async function suspendPerson(d: Deps, key: string, tell?: Notice): Promise<void> {
   await run(d, 'INSERT OR REPLACE INTO banned (person_key,until) VALUES (?,?)', key, d.now() + LIMITS.personKeyDays * DAY);
-  for (const u of await all<{ id: string }>(d, "SELECT id FROM users WHERE person_key=? AND status='active'", key)) await suspend(d, u.id);
+  for (const u of await all<{ id: string }>(d, "SELECT id FROM users WHERE person_key=? AND status='active'", key)) { await suspend(d, u.id, tell); if (tell?.why) await sendStop(d, u.id); }
 }
-/** 18歳未満と分かった人。止めたうえで、情報もすぐに消す */
-export async function removeMinor(d: Deps, key: string): Promise<void> {
-  await suspendPerson(d, key);
-  for (const u of await all<{ id: string }>(d, "SELECT id FROM users WHERE person_key=? AND status<>'left'", key)) await leave(d, u.id);
+/** 18歳未満と分かった人。止めたうえで、情報もすぐに消す。宛先も消えるので、停止のお知らせを先に送る。送れなくても、消すのは待たない */
+export async function removeMinor(d: Deps, key: string, tell?: Notice): Promise<void> {
+  await suspendPerson(d, key, tell);
+  for (const u of await all<{ id: string }>(d, "SELECT id FROM users WHERE person_key=? AND status<>'left'", key)) { await sendStop(d, u.id); await leave(d, u.id); }
 }
-export async function suspend(d: Deps, id: string): Promise<void> {
+export async function suspend(d: Deps, id: string, tell?: Notice): Promise<void> {
+  const active = "EXISTS (SELECT 1 FROM users WHERE id=?1 AND status='active')";
   await d.db.batch([
     ...endWhere(d, 'suspended', '(m.a_id=?2 OR m.b_id=?2)', id),
-    st(d, 'DELETE FROM sessions WHERE user_id=?', id), st(d, 'DELETE FROM mail_queue WHERE user_id=?', id), st(d, 'DELETE FROM likes WHERE from_id=?1 OR to_id=?1', id),
+    st(d, 'DELETE FROM sessions WHERE user_id=?', id), st(d, `DELETE FROM mail_queue WHERE user_id=?1 AND ${active}`, id), st(d, 'DELETE FROM likes WHERE from_id=?1 OR to_id=?1', id),
+    ...(tell ? [st(d, `INSERT INTO audit_log (actor,action,target,at,note) SELECT ?2,?3,?1,?4,?5 WHERE ${active}`, id, tell.by, tell.why ? 'stop_told' : 'stop_quiet', d.now(), tell.why)] : []), ...(tell?.why ? [await queueStop(d, id, stopText(tell.why))] : []),
     st(d, "UPDATE users SET status='suspended', suspended_at=?2 WHERE id=?1 AND status='active'", id, d.now()),
     st(d, 'INSERT OR REPLACE INTO banned (person_key,until) SELECT person_key,?2 FROM users WHERE id=?1', id, d.now() + LIMITS.personKeyDays * DAY),
   ]);
 }
 /** 18歳未満と分かった人を止める。先に印を付けるので、途中で失敗しても、同時に操作されても、停止は解けない */
-export async function stopMinor(d: Deps, key: string): Promise<void> { await run(d, 'UPDATE users SET minor_at=? WHERE person_key=?', d.now(), key); await removeMinor(d, key); }
+export async function stopMinor(d: Deps, key: string, tell?: Notice): Promise<void> { await run(d, 'UPDATE users SET minor_at=? WHERE person_key=?', d.now(), key); await removeMinor(d, key, tell); }
 
 // ---- 停止を解く ----
 /** 停止を解ける人。18歳未満として止めた人と、情報を消す期限を過ぎた人は入らない。?1 は期限の長さだけ前の時刻 */

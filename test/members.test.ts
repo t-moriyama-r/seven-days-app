@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { STOP_REASONS } from '../src/core/stop.ts';
 import { restore, stopMinor, suspendPerson } from '../src/week/match.ts';
 import { jpeg, kit } from './kit.ts';
 
 type Kit = Awaited<ReturnType<typeof kit>>;
 const WHY = '申し出を確かめ、間違いと分かったため';
 /** マッチした2人を作り、女性が通報して、男性を止める */
-async function stopped(k: Kit, act = 'stop', category = 'しつこい、こわい、失礼') { const x = await k.couple(); await x.a.req(`/report/${x.id}`, { category }); const rid = k.q("SELECT id FROM reports WHERE status='open'")[0].id; await k.adm(`/admin/reports/${rid}`, { do: act }); return { ...x, rid }; }
+async function stopped(k: Kit, act = 'stop', category = 'しつこい、こわい、失礼') { const x = await k.couple(); await x.a.req(`/report/${x.id}`, { category }); const rid = k.q("SELECT id FROM reports WHERE status='open'")[0].id; await k.adm(`/admin/reports/${rid}`, { do: act, why: STOP_REASONS[0] }); return { ...x, rid }; }
 const user = (k: Kit, id: string) => k.q('SELECT * FROM users WHERE id=?', id)[0], lift = (k: Kit, id: string, why = WHY) => k.adm(`/admin/members/${id}`, { why }), message = (r: { to: string | null }) => decodeURIComponent(r.to!);
 
 test('K1 止めている会員の一覧に、名前、止めた日、通報の理由、情報が消えるまでの日数が出る', async () => {
@@ -23,7 +24,7 @@ test('K2 停止を解くと、同じアドレスでまた使える。終わっ�
 test('K3 理由がなければ解けない。解いた人、時刻、理由は1回だけ記録に残り、もう一度止められる', async () => {
   const k = await kit(), { b } = await stopped(k), log = () => k.q("SELECT actor,target,note,at FROM audit_log WHERE action='member_restore'"); assert.match(message(await lift(k, b.id, ' 　')), /理由を書いてください/); assert.equal(user(k, b.id).status, 'suspended'); assert.equal(log().length, 0);
   await lift(k, b.id); assert.deepEqual({ ...log()[0] }, { actor: 'owner', target: b.id, note: WHY, at: k.clock.t }); assert.match(message(await lift(k, b.id)), /解けません/); assert.equal(log().length, 1);
-  const c = await k.person('女性', 'まゆ'); await b.login(); k.tick(k.DAY); const m = await k.match(c, b); await c.req(`/report/${m}`, { category: 'お金のやり取りを求められた' }); await k.adm(`/admin/reports/${k.q("SELECT id FROM reports WHERE status='open'")[0].id}`, { do: 'stop' });
+  const c = await k.person('女性', 'まゆ'); await b.login(); k.tick(k.DAY); const m = await k.match(c, b); await c.req(`/report/${m}`, { category: 'お金のやり取りを求められた' }); await k.adm(`/admin/reports/${k.q("SELECT id FROM reports WHERE status='open'")[0].id}`, { do: 'stop', why: STOP_REASONS[0] });
   const t = (await k.adm('/admin/members')).text; assert.match(t, /お金のやり取り/); assert.doesNotMatch(t, /しつこい/); assert.match((await b.login()).text, /利用できません/);
 });
 test('K4 18歳未満として止めた人は、一覧に出ず、直接送っても解けない', async () => {
@@ -48,7 +49,7 @@ test('K6 操作の記録は、だれが、いつ、何をを、新しい順に50
   assert.deepEqual([one.length, one[0], one.at(-1), two[0], two.at(-1)], [50, 'n099', 'n050', 'n049', 'n000']); assert.match((await k.adm('/admin/log?p=3')).text, /停止を解いた/); for (const p of ['?p=0', '?p=-1', '?p=x', '?p=99999999999999999999']) assert.deepEqual(await ids(p), one);
 });
 test('K7 この画面から、会話、書類、メールアドレスは見えない。運営でなければ、開くことも解くこともできない', async () => {
-  const k = await kit(), { a, b, id } = await k.couple(); await b.req(`/talk/${id}`, { body: '秘密の約束' }); await a.req(`/report/${id}`, { category: 'そのほか', detail: '困った話', talk: '1' }); await k.adm(`/admin/reports/${k.q('SELECT id FROM reports')[0].id}`, { do: 'stop' });
+  const k = await kit(), { a, b, id } = await k.couple(); await b.req(`/talk/${id}`, { body: '秘密の約束' }); await a.req(`/report/${id}`, { category: 'そのほか', detail: '困った話', talk: '1' }); await k.adm(`/admin/reports/${k.q('SELECT id FROM reports')[0].id}`, { do: 'stop', why: STOP_REASONS[0] });
   for (const p of ['/admin/members', `/admin/members/${b.id}`, '/admin/log']) { const r = await k.adm(p); assert.equal(r.status, 200); assert.doesNotMatch(r.text, /秘密の約束|困った話|example\.test|<img|運転免許証/); assert.equal((await a.req(p)).status, 404); }
   assert.equal((await a.req(`/admin/members/${b.id}`, { why: WHY })).status, 404); assert.equal(user(k, b.id).status, 'suspended');
 });
@@ -61,8 +62,8 @@ test('K8 停止と解除が、どこで重なっても、「使用中なのに�
 });
 test('K9 止める途中で失敗しても、通報の画面からもう一度止められる', async () => {
   const k = await kit(), { a, b, id } = await k.couple(), real = k.deps.db.batch.bind(k.deps.db); await a.req(`/report/${id}`, { category: 'そのほか' }); const path = `/admin/reports/${k.q('SELECT id FROM reports')[0].id}`;
-  (k.deps.db as any).batch = () => { throw new Error('こわれた'); }; assert.equal((await k.adm(path, { do: 'stop' })).status, 500); (k.deps.db as any).batch = real; assert.equal(user(k, b.id).status, 'active');
-  const t = (await k.adm(path)).text; assert.match(t, /この会員を止める/); assert.doesNotMatch(t, /もう止まっています/); await k.adm(path, { do: 'stop' }); assert.equal(user(k, b.id).status, 'suspended'); assert.match((await k.adm('/admin/members')).text, /けんたさん/);
+  (k.deps.db as any).batch = () => { throw new Error('こわれた'); }; assert.equal((await k.adm(path, { do: 'stop', why: STOP_REASONS[0] })).status, 500); (k.deps.db as any).batch = real; assert.equal(user(k, b.id).status, 'active');
+  const t = (await k.adm(path)).text; assert.match(t, /この会員を止める/); assert.doesNotMatch(t, /もう止まっています/); await k.adm(path, { do: 'stop', why: STOP_REASONS[0] }); assert.equal(user(k, b.id).status, 'suspended'); assert.match((await k.adm('/admin/members')).text, /けんたさん/);
 });
 test('K10 停止を解く画面に、その人へのほかの通報の数と、まだ確かめていない数が出る。ほかの人への通報は数えない', async () => {
   const k = await kit(), { a, b, id } = await stopped(k), see = async () => (await k.adm(`/admin/members/${b.id}`)).text; assert.match(await see(), /ほかの通報はありません/);

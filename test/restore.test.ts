@@ -7,6 +7,7 @@ import { after, test } from 'node:test';
 import { d1 } from '../dev/db-shim.ts';
 import { nodeEngine } from '../dev/engine-node.ts';
 import closed from '../scripts/closed.ts';
+import { STOP_REASONS } from '../src/core/stop.ts';
 import { suspendPerson } from '../src/week/match.ts';
 import { jpeg, kit } from './kit.ts';
 
@@ -116,7 +117,7 @@ test('R3 控えのあとのブロック、運営による停止、終わった�
   const k = await kit(), { a, b, id } = await k.couple(), c = await k.person('女性', 'ゆい'), d = await k.person('男性', 'たろう'), e = await k.person('女性', 'さき'), f = await k.person('男性', 'じろう'), ended = await k.match(c, d), kept = await k.match(e, f), saved = backup(k);
   await a.req(`/u/${d.id}/report`, { category: 'そのほか', block: '1' }); for (let i = 0; i < 40; i++) { if (i % 20 === 0) k.tick(61_000); await a.req(`/talk/${id}`, { body: 'こわい'.repeat(300) }); }
   await a.req(`/report/${id}`, { category: 'そのほか', talk: '1', detail: "'; DROP TABLE users; --" }); await c.req(`/talk/${ended}/end`, {}); for (const x of [e, f]) await x.req(`/talk/${kept}/met`, {});
-  const rep = k.q('SELECT * FROM reports WHERE target_id=?', b.id)[0]; assert.ok(rep.evidence_enc.length > 100_000); await k.adm(`/admin/reports/${rep.id}`, { do: 'stop' });
+  const rep = k.q('SELECT * FROM reports WHERE target_id=?', b.id)[0]; assert.ok(rep.evidence_enc.length > 100_000); await k.adm(`/admin/reports/${rep.id}`, { do: 'stop', why: STOP_REASONS[0] });
   const late = await k.person('男性', 'あとから'); await a.req(`/u/${late.id}/report`, { category: 'そのほか' }); const now = backup(k); assert.ok(readFileSync(now, 'utf8').split('\n').every((l) => Buffer.byteLength(l) < 100_000)); // D1 の1文の上限
   const p = place(k, saved), { first } = await p.clean(now); assert.equal(p.q('SELECT status FROM users WHERE id=?', b.id)[0].status, 'suspended'); assert.match((await b.login()).text, /利用できません/);
   assert.deepEqual([first['登録を断る人'], first['ブロック'], first['通報'], first['途中で終わったマッチ'], first['2人とも「会った」を押したマッチ']], [1, 1, 3, 2, 1]);
