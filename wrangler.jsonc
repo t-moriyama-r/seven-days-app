@@ -12,6 +12,7 @@
   "kv_namespaces": [{ "binding": "FILES", "id": "00000000000000000000000000000000" }],
   // 接続元のアドレスを残さないため、呼び出しごとの記録は取らない
   "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } }
-  // 秘密の値は wrangler secret put で入れる: APP_SECRET、MAIL_KEY、TURNSTILE_SECRET
-  // 秘密でない値は vars に入れる: MAIL_FROM、OPERATOR_EMAIL、ACCESS_TEAM、ACCESS_AUD、TURNSTILE_SITE
+  // wrangler secret put で入れる: APP_SECRET、MAIL_KEY、MAIL_FROM、OPERATOR_EMAIL、TURNSTILE_SECRET
+  // vars に書く: ACCESS_TEAM、ACCESS_AUD、TURNSTILE_SITE
+  // MAIL_FROM と OPERATOR_EMAIL は、公開のリポジトリにアドレスを書かないように、ここには書かない
 }

@@ -26,8 +26,8 @@
 ### 1. 閉じる
 
 ```bash
-npm ci && npm run build && mkdir -p .tmp
-npx wrangler deploy scripts/closed.ts
+git switch release && git pull --ff-only && npm ci && npm run build && mkdir -p .tmp
+npx wrangler deploy scripts/closed.ts --message "閉じた画面"
 ```
 
 どの画面も「ただいま手入れをしています」になり、定期の片付けも止まります。動いていた片付けが終わるまで、5分待ちます。
@@ -105,7 +105,7 @@ node scripts/restore.mjs count .tmp/now.sql .tmp/back.sql
 
 ```bash
 npx wrangler d1 execute seven-days-app --remote --file=.tmp/fix.sql
-npx wrangler deploy scripts/closed.ts --var CLEAN:1
+npx wrangler deploy scripts/closed.ts --var CLEAN:1 --message "閉じた画面(片付けあり)"
 ```
 
 2つ目のコマンドで、閉じたまま、5分ごとの片付けだけが動きます。期限の過ぎたマッチと、退会した人の情報は、ここで消えます。1回に退会にするのは10人、消す画像は20枚、年齢確認は5件までです。

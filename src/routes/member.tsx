@@ -138,7 +138,7 @@ member.post('/start/age', async (c) => {
   if (!(await rateLimit(d, 'age:' + u.id, 5, 86_400_000))) return no('今日はこれ以上送れません。明日お試しください。', 429);
   const b = cleanJpeg(new Uint8Array(await img.arrayBuffer()), LIMITS.ageImageBytes); if (typeof b === 'string') return no(b);
   const ok = await putFile(d, 'age', b, LIMITS.ageImageHours * 3600, async (key) => { const r = await d.db.batch([st(d, "INSERT INTO age_checks (id,user_id,doc_type,file_key,submitted_at) SELECT ?2,id,?3,?4,?5 FROM users WHERE id=?1 AND status='active'", u.id, key.slice(4), type, key, d.now()), st(d, "UPDATE users SET age_status='pending', seen_at=?2 WHERE id=?1 AND status='active'", u.id, d.now()), kept(d, key)]); return r[0]!.meta.changes === 1; });
-  if (ok && (await rateLimit(d, 'tell:age', 1, 3_600_000))) await tellOperator(d, '年齢確認の画像が届きました。72時間以内に、運営の画面で確かめてください。');
+  if (ok && (await rateLimit(d, 'tell:age', 1, LIMITS.ageTellHours * 3_600_000))) await tellOperator(d, '年齢確認の画像が届きました。72時間以内に、運営の画面で確かめてください。');
   return ok ? c.json({ to: '/home' }) : no('送れませんでした。もう一度お試しください。', 500);
 });
 member.get('/start/status', (c) => (stageOf(c.get('user')) !== 'waiting' ? go(c, '/home') : c.html(<Page title="確認中"><Head title="確認中" /><main class="pad"><Empty title="年齢を確認しています"><p>終わったらメールで知らせます。確認が済むまで、ほかの人は表示されません。</p></Empty><form method="post" action="/logout"><button class="btn line wide">ログアウト</button></form><a class="later" href="/me/leave">退会する</a></main></Page>)));
