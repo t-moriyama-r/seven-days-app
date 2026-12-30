@@ -78,12 +78,14 @@ function fix(now, back, have, mark, backMark) {
     '控えのあとのマッチ': missing('matches', both), // 会話は戻らないが、残り時間は続く
     '登録を断る人': [...barred.values()].filter((r) => bans.get(r.person_key)?.until !== r.until).map((r) => insert(back, 'banned', r)), 'ブロック': missing('blocks'), '一度マッチした2人': missing('pairs', (r) => !again.has(`${r.a_key},${r.b_key}`)), '運営の記録': missing('audit_log'),
     // 控えのあとに登録した人の行はないので、だれのことかは照合用の値だけで持つ
-    '通報': rows(now, 'SELECT * FROM reports').filter((r) => { const x = reports.get(r.id); return x?.status !== r.status || (x.note_enc ?? null) !== (r.note_enc ?? null); }).map((r) => insert(back, 'reports', { ...r, reporter_id: known.has(r.reporter_id) ? r.reporter_id : null, target_id: known.has(r.target_id) ? r.target_id : null })),
+    '通報': rows(now, 'SELECT * FROM reports').filter((r) => { const x = reports.get(r.id); return !x || ['status', 'action', 'closed_at', 'note_enc'].some((c) => (x[c] ?? null) !== (r[c] ?? null)); }).map((r) => insert(back, 'reports', { ...r, reporter_id: known.has(r.reporter_id) ? r.reporter_id : null, target_id: known.has(r.target_id) ? r.target_id : null })),
     '止める言葉': (old && words(now) || []).filter((w) => sound(w) && old[0]?.list !== w.list).map((w) => insert(back, 'word_list', w)),
     // 片付けの間に知らせを送ると、もう送った人を待つ人に戻してしまう。送る時刻を外して、止めておく
     '首都圏の外で待つ人': [...[...waits.values()].filter((w) => columns(back, 'waitlist').some((c) => (w[c.name] ?? null) !== (waiting.get(w.email_hash)?.[c.name] ?? null))).map((w) => insert(back, 'waitlist', w)), ...all('waitlist').filter((w) => !waits.has(w.email_hash)).map((w) => `DELETE FROM waitlist WHERE email_hash=${lit(w.email_hash)};`)],
     'ログイン': ['sessions', 'login_codes'].filter((t) => all(t).length).map((t) => `DELETE FROM ${t};`),
     '送る前のお知らせ': !applied && tables(back).some((t) => t.name === 'mail_queue') && all('mail_queue').length ? ['DELETE FROM mail_queue;'] : [], // もう送ったものや、終わったことの知らせが混ざる
+    // 止めた理由は、まだ届いていない。送り終わったあとで写し直さないように、最初の1回だけにする
+    'まだ送れていない停止のお知らせ': applied || ![now, back].every((db) => tables(db).some((t) => t.name === 'mail_queue')) ? [] : rows(now, 'SELECT * FROM mail_queue').filter((m) => m.kind === 'stop' && known.has(m.user_id) && was({ id: m.user_id })?.status === 'suspended').map((m) => insert(back, 'mail_queue', m)),
     '退会か停止になった人の年齢確認': quiet.map((a) => `UPDATE age_checks SET status='expired', file_key=NULL, doc_type='' WHERE id=${lit(a.id)}; UPDATE users SET age_status='none' WHERE id=${lit(a.user_id)} AND age_status='pending';`),
     '画像がない写真': lost(photos).map((x) => `DELETE FROM photos WHERE file_key=${lit(x.file_key)};`),
     '画像がない年齢確認': lost(checks).map((x) => `UPDATE age_checks SET submitted_at=0 WHERE id=${lit(x.id)};`), // 72時間たったものと同じに扱われ、送り直してもらう

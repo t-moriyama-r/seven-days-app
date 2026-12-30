@@ -27,7 +27,7 @@ test('L2 書いてある日数と回数は、実際に使う値と同じ', async
   await withValues(LIMITS, { ageImageHours: 41, personKeyDays: 42, suspendedDays: 43, reportDays: 44, abandonedDays: 45, auditDays: 46, sessionDays: 47, evidenceMessages: 48, codeMinutes: 49 }, async () => {
     const privacy = await read(k, '/privacy'), t = table(privacy), has = (row: string, part: string) => assert.ok(t.get(row)?.includes(part), row);
     has('年齢がわかる書類の画像、書類の種類', '長くても41時間'); has('退会した人を見分けるための値', '退会から42日'); has('利用を止められた人の情報', '停止から43日'); has('利用を止められた人を見分けるための値', '最長で停止から85日'); has('利用を止められた人を見分けるための値', '再登録を防ぐ値は42日'); has('確認コード', '49分');
-    has('通報の内容、通報した人、相手のニックネーム、添えられたメッセージ', '対応が終わってから44日'); has('登録の途中でやめた人の情報', '最後にログインしてから45日'); has('運営者の操作の記録と、利用を止めた理由、停止を解いた理由', '46日'); assert.ok(privacy.includes('47日で切れます'));
+    has('通報の内容、通報した人、相手のニックネーム、添えられたメッセージ、運営者のメモ', '対応が終わってから44日'); has('登録の途中でやめた人の情報', '最後にログインしてから45日'); has('運営者の操作の記録と、利用を止めた理由、停止を解いた理由', '46日'); assert.ok(privacy.includes('47日で切れます'));
     const terms = await read(k, '/terms'); assert.ok(terms.includes('退会から42日がたった')); assert.ok(terms.includes('新しい方から48通まで'));
   });
 });
@@ -67,7 +67,7 @@ test('L8 接続元の値は1日、操作の回数は2日より長く残さない
 });
 test('L9 持っている情報は、使いみちと消える時期の両方に書いてある', async () => {
   const k = await kit(), privacy = await read(k, '/privacy'), terms = await read(k, '/terms'), [use, when] = ['受け取る情報と使いみち', '情報が消える時期'].map((h) => privacy.split(`<h2>${h}</h2>`)[1]!.split('<h2>')[0]!);
-  for (const x of ['書類の種類', '確認の結果', '同意した時刻と規約の番号', '最後のログインの時刻', '見送り', 'ブロック', 'どこまで読んだか', 'いいね', 'マッチ', '「会った」', '接続元', '確認コード', '待っている人']) { assert.ok(use!.includes(x), `使いみち: ${x}`); assert.ok(when!.includes(x), `消える時期: ${x}`); }
+  for (const x of ['書類の種類', '確認の結果', '同意した時刻と規約の番号', '最後のログインの時刻', '見送り', 'ブロック', 'どこまで読んだか', 'いいね', 'マッチ', '「会った」', '接続元', '確認コード', '待っている人', '運営者のメモ']) { assert.ok(use!.includes(x), `使いみち: ${x}`); assert.ok(when!.includes(x), `消える時期: ${x}`); }
   assert.match(when!, /送れなかったお知らせの文.*?長くても24時間/); assert.match(when!, /窓口に消すよう連絡したとき/); assert.match(use!, /開いたことを知らせるためだけ/); assert.match(use!, /年齢と、都道府県は、ほかの会員に見える/); assert.match(use!, /公開の前に運営者が見て/);
   for (const x of ['どちらかがマッチを終えたとき', '次の項の場合を除き', '同意をいただいてから使える']) assert.ok(terms.includes(x), x); assert.doesNotMatch(terms, /それを見えないように/);
 });

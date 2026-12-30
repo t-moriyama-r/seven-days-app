@@ -93,3 +93,8 @@ test('C10 確認用のアドレスは、定期処理が終わると200になる�
   const up = async (method) => { const r = await mf.dispatchFetch(HOST + '/up', { method }); return [r.status, await r.text(), r.headers.get('set-cookie')]; }, w = await mf.getWorker(); await db.prepare('DELETE FROM cron_beat').run(); assert.deepEqual(await up('GET'), [503, '', null]);
   assert.equal((await w.scheduled({ cron: '*/5 * * * *' })).outcome, 'ok'); assert.deepEqual(await up('GET'), [200, '', null]); assert.deepEqual(await up('HEAD'), [200, '', null]);
 });
+test('C12 首都圏の外で待っている人を止めると、待つ記録も消え、登録し直せない', async () => {
+  const a = await person('ゆい', '女性', 'w@example.test'), b = await person('だいち', '男性', 'x@example.test'), waits = async () => (await db.prepare('SELECT COUNT(*) AS n FROM waitlist').first()).n; await a.req(`/u/${b.id}/report`, { category: '18歳未満と思われる' }); await b.req('/me/leave', {});
+  b.ip = '192.0.2.21'; assert.equal((await b.login()).to, '/home'); assert.match((await b.req('/start/outside', { area: '関西' })).text, /受け付けました/); assert.equal(await waits(), 1); assert.equal((await b.req('/home')).to, '/login');
+  await admin(`/admin/reports/${(await db.prepare('SELECT id FROM reports WHERE target_name=?').bind('だいち').first()).id}`, { do: 'minor' }); assert.equal(await waits(), 0); b.ip = '192.0.2.22'; assert.equal((await b.login()).status, 400);
+});

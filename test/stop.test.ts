@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { nodeEngine } from '../dev/engine-node.ts';
 import { REPORT } from '../src/core/config.ts';
 import { STOP_MINOR, STOP_QUIET, STOP_REASONS, stopText } from '../src/core/stop.ts';
-import { jpeg, kit } from './kit.ts';
+import { afterRead, jpeg, kit } from './kit.ts';
 
 const WHY = STOP_REASONS[2], OTHER = STOP_REASONS[6], MIN = 60_000;
 /** メール会社の代わり。down の間は送れず、tried に頼んだ数を残す */
@@ -20,11 +20,6 @@ async function reported() {
 }
 /** 年齢確認の書類を送ったところまで進んだ人 */
 async function waiting(k: Post, birth_year = '1996') { const p = new k.Person('wait@example.test'); await p.login(); await p.req('/start/basic', k.basic({ birth_year })); await p.req('/start/profile', { nickname: 'まゆ', job: '会社員' }); await p.req('/start/age', { doc_type: '在留カード', image: jpeg() }); k.mails.length = 0; return { p, path: `/admin/age/${k.q("SELECT id FROM age_checks WHERE status='pending'")[0].id}` }; }
-/** part を含む文で読んだ直後に、1回だけ between を済ませる */
-function afterRead(k: Post, part: string, between: () => Promise<unknown>) {
-  const db = k.deps.db as any, real = db.prepare.bind(db); let hit = false;
-  db.prepare = (q: string) => { const s = real(q); return q.includes(part) ? { bind: (...p: any[]) => ({ all: async () => { const r = await s.bind(...p).all(); if (!hit) { hit = true; db.prepare = real; await between(); } return r; } }) } : s; }; return () => hit;
-}
 
 test('T1 止めると、選んだ理由が本人にだけ1通届く。通報があったこと、相手の名前、会話、日時は書かない', async () => {
   const k = await reported(); assert.match((await k.adm(k.path)).text, /本人に知らせる理由/); assert.equal((await k.adm(k.path, { do: 'stop', why: WHY })).to, '/admin/reports');

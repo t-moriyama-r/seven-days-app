@@ -43,3 +43,9 @@ export async function kit() {
   const stat = (k: string) => q('SELECT SUM(n) AS n FROM stats WHERE k=?', k)[0].n ?? 0;
   return { q, mails, clock, client, files, deps, Person, adm, basic, approve, person, match, couple, row, stat, tick: (ms: number) => { clock.t += ms; }, cron: () => housekeeping(deps), DAY, HOUR };
 }
+export type Kit = Awaited<ReturnType<typeof kit>>;
+/** part を含む文で読んだ直後に、1回だけ between を済ませる。読んでから書くまでの間に、ほかの操作が入った場合を作る */
+export function afterRead(k: Kit, part: string, between: () => Promise<unknown>) {
+  const db = k.deps.db as any, real = db.prepare.bind(db); let done = false; const wait = async (r: unknown) => { if (!done) { done = true; db.prepare = real; await between(); } return r; };
+  db.prepare = (q: string) => (q.includes(part) ? { bind: (...p: any[]) => { const s = real(q).bind(...p); return { all: async () => wait(await s.all()), first: async () => wait(await s.first()) }; } } : real(q)); return () => done;
+}

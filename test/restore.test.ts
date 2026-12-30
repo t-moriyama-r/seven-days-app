@@ -9,9 +9,9 @@ import { nodeEngine } from '../dev/engine-node.ts';
 import closed from '../scripts/closed.ts';
 import { OPEN_AREAS } from '../src/core/config.ts';
 import { KINDS } from '../src/core/moderation.ts';
-import { STOP_REASONS } from '../src/core/stop.ts';
+import { STOP_REASONS, stopText } from '../src/core/stop.ts';
 import { suspendPerson } from '../src/week/match.ts';
-import { jpeg, kit } from './kit.ts';
+import { afterRead, jpeg, kit } from './kit.ts';
 
 // docs/backup.md の手順を、手元で最初から最後まで動かす
 const tmp = mkdtempSync(join(tmpdir(), 'sd-restore-')); after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -101,6 +101,16 @@ test('R3 控えのあとに書いた通報のメモは、書き直しも消し�
   await memo(x, '前のメモ'); await memo(y, '消すメモ'); const saved = backup(k); await memo(x, 'あとのメモ'); await memo(y, ''); const want = k.q('SELECT * FROM reports ORDER BY id');
   const p = place(k, saved), { first } = await p.clean(backup(k)); assert.equal(first['通報'], 2); assert.deepEqual(p.q('SELECT * FROM reports ORDER BY id'), want); const text = async (id: string) => (await k.adm(`/admin/reports/${id}`)).text;
   assert.match(await text(x), /あとのメモ/); for (const id of [x, y, z]) assert.doesNotMatch(await text(id), /前のメモ|消すメモ/);
+});
+test('R3 控えのあとに結果が書きかわった通報は、新しい結果と時刻に合わせる', async () => {
+  const k = await kit(), { a, id } = await k.couple(); for (let i = 0; i < 3; i++) await a.req(`/report/${id}`, { category: 'そのほか' }); const [x, y] = k.q('SELECT id FROM reports ORDER BY rowid').map((r) => r.id); let saved = '';
+  await k.adm(`/admin/reports/${y}`, { do: 'none' }); afterRead(k, "r.status='open'", async () => { await k.adm(`/admin/reports/${x}`, { do: 'none' }); saved = backup(k); }); await k.adm(`/admin/reports/${x}`, { do: 'minor' }); k.q('UPDATE reports SET closed_at=closed_at+1 WHERE id=?', y);
+  const p = place(k, saved); assert.equal(p.q('SELECT action FROM reports WHERE id=?', x)[0].action, '問題なし'); const want = k.q('SELECT * FROM reports ORDER BY id'), { first } = await p.clean(backup(k)); assert.equal(first['通報'], 2); assert.deepEqual(p.q('SELECT * FROM reports ORDER BY id'), want); assert.equal(p.q('SELECT action FROM reports WHERE id=?', x)[0].action, '18歳未満のため止めた');
+});
+test('R3 まだ送れていない停止のお知らせは写して、1回だけ送る。もう送れた人と、停止を解いた人には送らない', async () => {
+  const k = await kit(), wait = await k.person('男性'), sent = await k.person('男性'), free = await k.person('男性'), ok = k.deps.mailer.send, saved = backup(k), stop = async (p: { id: string }, down: boolean) => { k.deps.mailer.send = down ? async () => { throw new Error('止まっています'); } : ok; await suspendPerson(k.deps, k.q('SELECT person_key FROM users WHERE id=?', p.id)[0].person_key, { by: 'owner', why: STOP_REASONS[0] }); };
+  k.tick(k.HOUR); await stop(sent, false); await stop(wait, true); await stop(free, true); await k.adm(`/admin/members/${free.id}`, { why: 'まちがい' }); k.deps.mailer.send = ok; assert.equal(k.q("SELECT * FROM mail_queue WHERE kind='stop'").length, 2); const now = backup(k), no = k.q("SELECT id FROM mail_queue WHERE user_id=?", wait.id)[0].id; k.mails.length = 0; k.tick(k.HOUR);
+  const p = place(k, saved), { first } = await p.clean(now); assert.equal(first['まだ送れていない停止のお知らせ'], 1); assert.deepEqual(k.mails.map((m) => [m.id, m.to, m.text]), [[no, wait.email, stopText(STOP_REASONS[0])]]); assert.equal(p.q('SELECT * FROM mail_queue').length, 0); assert.equal(p.fix(now).out, '');
 });
 test('R3 控えのあとに足した止める言葉も、消した言葉も、いまのデータに合わせる', async () => {
   const k = await kit(), word = (w: string, act = 'add') => k.adm('/admin/words', { word: w, kind: KINDS[2], do: act }), list = (q: Kit['q']) => JSON.parse(q('SELECT list FROM word_list')[0].list).map((x: string[]) => x[0]); await word('青い風船'); await word("';むらさきの傘"); const saved = backup(k);

@@ -53,7 +53,7 @@ test('O6 送れなかった人は残り、間をあけて、同じ番号でや�
 });
 test('O7 送った直後に落ちても、同じ番号でもう一度頼むので、メール会社の側で1回になる。番号は人ごとに違う', async () => {
   const k = await setup('関西', '関西'), real = k.deps.db.prepare.bind(k.deps.db); open('関西'); await k.press();
-  (k.deps.db as any).prepare = (q: string) => { if (q.startsWith('DELETE FROM waitlist')) throw new Error('落ちた'); return real(q); }; await assert.rejects(k.cron(), /open/); assert.equal(k.list().length, 2); k.deps.db.prepare = real;
+  (k.deps.db as any).prepare = (q: string) => { if (q.startsWith('DELETE FROM waitlist WHERE')) throw new Error('落ちた'); return real(q); }; await assert.rejects(k.cron(), /open/); assert.equal(k.list().length, 2); k.deps.db.prepare = real;
   k.tick(5 * MIN); await k.cron(); assert.equal(k.list().length, 0); const to = k.box.tried.filter((m) => /登録できる/.test(m.text)); assert.equal(to.length, 3); assert.equal(new Set(to.map((m) => `${m.to} ${m.id}`)).size, 2); assert.equal(new Set(to.map((m) => m.id)).size, 2);
 });
 test('O8 定期処理が重なっても、続けて押しても、1人に1回だけ', async () => {
@@ -111,4 +111,8 @@ test('O17 始め直したら、最初に試してから24時間たっていて�
     assert.equal(k.news().length, 1); assert.equal(k.list().length, 0); assert.notEqual(k.news()[0]!.id, id);
   }
   (OPEN_AREAS as string[]).length = first; const k = await setup('関西'); open('関西'); await k.press(); k.box.fail = new MailRefused('x'); await k.cron(); k.tick(k.DAY - 3 * MIN); await k.press(); await k.cron(); assert.equal(k.box.tried.filter((m) => /登録できるように/.test(m.text)).length, 2); assert.equal(k.list()[0].next_at, null);
+});
+test('O18 失敗が続いて休んでいる間でも、始め直したら、すぐに送る', async () => {
+  const k = await setup('関西', '関西'); open('関西'); await k.press(); k.box.fail = new MailRefused('x'); for (let i = 0; i < LIMITS.openMissesPerHour; i++) { await k.cron(); k.tick(MIN); }
+  k.box.fail = null; const tried = k.box.tried.length; assert.equal(k.list().filter((w) => w.next_at === null).length, 2); await k.press(); await k.cron(); assert.equal(k.box.tried.length, tried + 2); assert.equal(k.news().length, 2); assert.equal(k.list().length, 0);
 });
