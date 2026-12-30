@@ -3,14 +3,14 @@ import { createRequire } from 'node:module';
 import { after, before, test, type TestContext } from 'node:test';
 import { statements } from '../scripts/migrations.mjs';
 import { startSession } from '../src/core/auth.ts';
-import { DAY, HOUR } from '../src/core/config.ts';
+import { DAY, HOUR, OPEN_AREAS, REGIONS } from '../src/core/config.ts';
 import { randomId } from '../src/core/crypto.ts';
 import { jpeg, kit } from './kit.ts';
 // 会員が増えても重くならないことを、読む行の数で確かめる。Cloudflareのデータベースは、この数で料金と上限が決まる。
 // 本物と同じ種類のデータベースに架空の会員を入れ、画面ごとに数える。人数を変えて測るときは SCALE=4 npm test
 const SCALE = Number(process.env.SCALE ?? 1), USERS = 5000 * SCALE, MATCHES = 20_000 * SCALE;
 /** 読んでよい行の数。運営の「はじめ」は会員を数えるので人数に比例し、ほかは会員の数によらない */
-const MAX = { search: 80, searchSeen: 1500, searchLiked: 800, likes: 50, likes100: 600, talks: 100, talksHeavy: 400, chat: 150, poll: 15, cron: 50, admin: USERS * 1.2, adminList: 150, signup: 60, leave: 200 };
+const MAX = { search: 80, searchSeen: 1500, searchLiked: 800, likes: 50, likes100: 600, talks: 100, talksHeavy: 400, chat: 150, poll: 15, cron: 50, admin: USERS * 1.2, adminList: 150, signup: 60, leave: 200, opening: 50 + (USERS / 10) * 2.2 };
 type Row = Record<string, string | number | null>;
 const { convertV4MiniflareOptions, Miniflare } = createRequire(process.cwd() + '/package.json')('miniflare'), mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: 'export default {}', compatibilityDate: '2026-12-01', cf: false, d1Databases: ['DB', 'NEW'] }));
 let k: Awaited<ReturnType<typeof kit>>, heavy: InstanceType<typeof k.Person>, popular: typeof heavy, usual: typeof heavy, chat = '', used = { read: 0, written: 0 };
@@ -102,4 +102,7 @@ test('S9 登録1人、ログイン1回、マッチ1つの使用量と、デー�
   await step('マッチ', async () => { await a.req(`/u/${ids[1]}/like`, {}); await b.req(`/u/${ids[0]}/like`, {}); }); const id = await first('SELECT id AS v FROM matches'); await a.req(`/talk/${id}`, { body: '土曜はどうですか' });
   x.tick(6 * DAY); await step('残り24時間', x.cron); x.tick(DAY); await step('7日', x.cron); x.tick(30 * DAY); await step('30日', x.cron); under({ written, mails }, { written: 80, mails: 2 });
   const bytes = (await (await mf.getD1Database('DB')).prepare('SELECT 1').all()).meta.size_after / USERS; t.diagnostic(`会員1人あたりの大きさ: ${Math.round(bytes)}バイト`); under({ bytes }, { bytes: 5000 });
+});
+test('S10 地域が開いた知らせを送っている間の定期処理は、待っている人の数の分だけを足して読む', async (t) => {
+  const areas = OPEN_AREAS as string[], n = areas.length; areas.push(...REGIONS['関西']!); try { await k.adm('/admin/waitlist', { area: '関西' }); await within(t, '知らせている間の定期処理', MAX.opening, k.cron); } finally { areas.length = n; }
 });

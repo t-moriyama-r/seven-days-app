@@ -29,10 +29,10 @@ export const kept = (d: Deps, key: string) => st(d, 'DELETE FROM file_drafts WHE
 /** 会員の画像すべてを、消す控えに写す文。結果の行が、消す画像になる */
 export const willDropOf = (d: Deps, userId: string, age = true) => st(d, `INSERT OR REPLACE INTO file_drafts (k,at) SELECT file_key, ?2 FROM photos WHERE user_id=?1${age ? ' UNION SELECT file_key, ?2 FROM age_checks WHERE user_id=?1 AND file_key IS NOT NULL' : ''} RETURNING k`, userId, d.now());
 export const dropped = (r: D1Result | undefined) => ((r?.results ?? []) as { k: string }[]).map((x) => x.k);
-/** 画像を消す。失敗しても控えが残るので、housekeeping がまた試す */
-export async function dropFiles(d: Deps, keys: string[]): Promise<void> {
-  if (!keys.length) return;
-  try { await d.files.delete(keys); await d.db.batch(keys.map((k) => st(d, 'DELETE FROM file_drafts WHERE k=?', k))); } catch { console.error('file delete failed'); }
+/** 画像を消す。返す値は、消せたか。失敗しても控えが残るので、housekeeping がまた試す */
+export async function dropFiles(d: Deps, keys: string[]): Promise<boolean> {
+  if (!keys.length) return true;
+  try { await d.files.delete(keys); await d.db.batch(keys.map((k) => st(d, 'DELETE FROM file_drafts WHERE k=?', k))); return true; } catch { console.error('file delete failed'); return false; }
 }
 export async function readFile(d: Deps, key: string): Promise<Bytes | null> { const b = await d.files.get(key); return b ? d.keys.openBytes(key, b) : null; }
 

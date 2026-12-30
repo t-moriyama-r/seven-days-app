@@ -31,8 +31,11 @@ export async function housekeeping(d: Deps): Promise<void> {
   });
   await step('files', async () => {
     for (const f of await all<{ k: string }>(d, 'SELECT k FROM file_drafts WHERE at<? LIMIT 20', now - HOUR)) {
-      if (!(await all(d, 'SELECT 1 FROM photos WHERE file_key=?1 UNION SELECT 1 FROM age_checks WHERE file_key=?1', f.k)).length) await dropFiles(d, [f.k]); else await run(d, 'DELETE FROM file_drafts WHERE k=?', f.k);
+      if ((await all(d, 'SELECT 1 FROM photos WHERE file_key=?1 UNION SELECT 1 FROM age_checks WHERE file_key=?1', f.k)).length) await run(d, 'DELETE FROM file_drafts WHERE k=?', f.k);
+      else if (!(await dropFiles(d, [f.k]))) await run(d, 'UPDATE file_drafts SET misses=misses+1 WHERE k=?', f.k);
     }
+    // 一時的な失敗は次の回で消える。続けて消せないものが残っていれば、この片付けは失敗とする
+    if (await one(d, 'SELECT 1 FROM file_drafts WHERE misses>=? LIMIT 1', LIMITS.fileMisses)) throw new Error('files left');
   });
   await step('people', async () => {
     // 止めてから90日たった人と、登録の途中で30日たった人の情報を消す

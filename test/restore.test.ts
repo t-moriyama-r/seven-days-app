@@ -89,6 +89,10 @@ test('R2 now.sql を戻したあとに取り直したとき、2つのファイ�
   stops(tool('fix', back, back, keys), late); stops(tool('fix', back, now, keys), late); await p.clean(now);
   const again = p.save(); assert.equal(tool('fix', now, again, keys).code, 0); stops(tool('fix', again, again, keys), late); k.tick(k.HOUR); await k.cron(); stops(tool('fix', again, p.save(), keys), late); stops(tool('fix', again, now, keys), /逆/);
 });
+test('R2 戻したあと、だれも使わないまま定期処理だけが動いても、取り直した now.sql を新しいと見ない', async () => {
+  const k = await kit(); await k.couple(); await k.cron(); const back = backup(k), keys = file('[]', 'json'); k.tick(k.HOUR); await k.cron(); const now = backup(k); assert.notEqual(readFileSync(now, 'utf8'), readFileSync(back, 'utf8'));
+  stops(tool('fix', now, back, keys), /now\.sql に、back\.sql より新しい記録がありません/);
+});
 test('R3 運営の記録を当て直す。登録できて待つ必要がなくなった人は、待つ人から消す', async () => {
   const k = await kit(), a = await k.person('女性'), b = await k.person('男性'), out = new k.Person('out@example.test'); await out.login(); await out.req('/start/outside', { area: '関西' }); const saved = backup(k), had = k.q('SELECT * FROM audit_log').length; assert.equal(k.q('SELECT * FROM waitlist').length, 1);
   await out.login(); await out.req('/start/basic', k.basic()); await a.req(`/u/${b.id}/report`, { category: 'そのほか' }); await k.adm(`/admin/reports/${k.q('SELECT id FROM reports')[0].id}`, { do: 'none' }); const log = k.q('SELECT * FROM audit_log'); assert.ok(log.length > had);
