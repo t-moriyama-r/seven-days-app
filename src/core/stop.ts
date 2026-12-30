@@ -4,7 +4,7 @@ export const STOP_REASONS = ['登録の内容が、本当のことと違うた�
 export const STOP_MINOR = '18歳未満の方は利用できないため';
 /** 選ぶと、本人には何も送らない。規約の第7条の「ほかの人の被害を防ぐために必要なとき」に当たる */
 export const STOP_QUIET = 'ほかの人の被害を防ぐため、本人に知らせない';
-/** 止めた運営の人と、本人に知らせる理由。why が null なら知らせない */
-export interface Notice { by: string; why: string | null }
+/** 止めた運営の人と、本人に知らせる理由。why が null なら知らせない。found は、通報がなくても探して止めたときに、記録に残す理由 */
+export interface Notice { by: string; why: string | null; found?: string }
 /** 停止のお知らせの文。通報があったこと、相手の名前、会話、日時は書かない */
 export const stopText = (why: string) => `${config.serviceName}の利用規約にもとづき、ご利用を止めました。\n理由: ${why}\n\n納得できないときは、利用規約の第13条に書いた窓口に申し出ることができます。`;

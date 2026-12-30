@@ -98,3 +98,8 @@ test('C12 首都圏の外で待っている人を止めると、待つ記録も�
   b.ip = '192.0.2.21'; assert.equal((await b.login()).to, '/home'); assert.match((await b.req('/start/outside', { area: '関西' })).text, /受け付けました/); assert.equal(await waits(), 1); assert.equal((await b.req('/home')).to, '/login');
   await admin(`/admin/reports/${(await db.prepare('SELECT id FROM reports WHERE target_name=?').bind('だいち').first()).id}`, { do: 'minor' }); assert.equal(await waits(), 0); b.ip = '192.0.2.22'; assert.equal((await b.login()).status, 400);
 });
+test('C13 会員をメールアドレスで探し、通報がなくても止められる。画面とアドレスの欄に、入れたアドレスは出ない', async () => {
+  const p = await person('さとる', '男性', 'y@example.test'), r = await admin('/admin/find', { email: ' Y@example.test' }); assert.equal(r.status, 200); assert.equal(r.to, null); assert.match(r.text, /さとるさん/); assert.ok(r.text.includes(`/admin/find/${p.id}`)); assert.match((await admin('/admin/find', { name: 'さと' })).text, /さとるさん/);
+  for (const x of [r, await admin(`/admin/find/${p.id}`)]) assert.doesNotMatch(x.text, /example\.test/i); const n = mails.length; assert.equal((await admin(`/admin/find/${p.id}`, { do: 'stop', why: '勧誘や営業をしたため' })).to, '/admin/find?ok=1'); assert.equal(mails.length, n + 1); assert.match(mails.at(-1).text, /勧誘や営業をしたため/);
+  assert.match((await admin('/admin/members')).text, /「勧誘や営業をしたため」\(会員を探して停止\)/); p.ip = '192.0.2.31'; assert.equal((await p.login()).status, 400);
+});
