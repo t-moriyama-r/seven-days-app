@@ -48,19 +48,20 @@ export const queueAge = async (d: Deps, userId: string, subject: string, text: s
   st(d, "DELETE FROM mail_queue WHERE user_id=?1 AND kind='age' AND id<>?2 AND EXISTS (SELECT 1 FROM mail_queue WHERE id=?2)", userId, id),
 ];
 interface Queued { id: string; user_id: string | null; body_enc: string; email_enc: string | null }
-/** 控えたお知らせを、多くても max 件送る。送る前に次に試す時刻(5分後から、長くて1時間後)を書くので、同時に動いても同じものは送らない。
+/** 控えたお知らせを、多くても max 件送り、試した数を返す。送る前に次に試す時刻(5分後から、長くて1時間後)を書くので、同時に動いても同じものは送らない。
  *  送った直後に落ちると、届かないより2回になる方を選んで、もう一度送る。そのときも id が同じなので、メール会社の側で1回になる */
-export async function sendMails(d: Deps, max: number, id: string | null = null): Promise<void> {
-  let done: D1PreparedStatement[] = [];
-  for (let n = 0; n < max; n++) {
+export async function sendMails(d: Deps, max: number, id: string | null = null): Promise<number> {
+  let done: D1PreparedStatement[] = [], n = 0;
+  for (; n < max; n++) {
     const now = d.now(), next = st(d, `UPDATE mail_queue SET tries=tries+1, next_at=?1+60000*MIN(60, 5<<tries) WHERE id=(
       SELECT q.id FROM mail_queue q LEFT JOIN users u ON u.id=q.user_id LEFT JOIN matches m ON m.id=q.match_id
       WHERE q.next_at<=?1 AND q.created_at>?2 AND (?3 IS NULL OR q.id=?3) AND (q.user_id IS NULL OR u.status=CASE WHEN q.kind='stop' THEN 'suspended' ELSE 'active' END) AND (q.match_id IS NULL OR (m.ended_at IS NULL AND m.expires_at>?1))
       ORDER BY q.next_at LIMIT 1) RETURNING id, user_id, body_enc, (SELECT email_enc FROM users WHERE id=user_id) AS email_enc`, now, now - LIMITS.mailHours * HOUR, id);
-    const m = (await d.db.batch<Queued>([...done, next])).at(-1)!.results[0]; if (!m) return;
+    const m = (await d.db.batch<Queued>([...done, next])).at(-1)!.results[0]; if (!m) return n;
     done = (await sendOne(d, m)) ? [st(d, 'DELETE FROM mail_queue WHERE id=?', m.id)] : [];
   }
   if (done.length) await d.db.batch(done);
+  return n;
 }
 /** 返す値は、もう試さなくてよいか */
 async function sendOne(d: Deps, m: Queued): Promise<boolean> {

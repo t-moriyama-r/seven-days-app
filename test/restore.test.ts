@@ -7,6 +7,7 @@ import { after, test } from 'node:test';
 import { d1 } from '../dev/db-shim.ts';
 import { nodeEngine } from '../dev/engine-node.ts';
 import closed from '../scripts/closed.ts';
+import { OPEN_AREAS } from '../src/core/config.ts';
 import { STOP_REASONS } from '../src/core/stop.ts';
 import { suspendPerson } from '../src/week/match.ts';
 import { jpeg, kit } from './kit.ts';
@@ -145,4 +146,13 @@ test('R4 写真の行があるのに、画像の一覧が空なら止まる。�
 test('R5 戻す間は、だれにも開かない。片付けは、頼んだときだけ動く', async () => {
   const k = await kit(), { id } = await k.couple(), env = { DB: k.deps.db, APP_SECRET: 'x'.repeat(40) } as any, cron = (e: any) => (closed.scheduled as any)({}, e), at = Date.now() - 1000; k.q('UPDATE matches SET expires_at=?', at);
   assert.equal(closed.fetch().status, 503); await cron(env); assert.equal(k.row(id).ended_at, null); await cron({ ...env, CLEAN: '1' }); assert.equal(k.row(id).ended_at, at);
+});
+test('R3 地域が開いた知らせを送った人は、戻しても、待つ人に戻さない。途中だった人は止めておき、片付けの間に送らない', async () => {
+  const k = await kit(), areas = OPEN_AREAS as string[], n = areas.length, wait = async (email: string, area: string) => { const p = new k.Person(email); await p.login(); await p.req('/start/outside', { area }); return p; };
+  try {
+    for (let i = 0; i < 6; i++) await wait(`w${i}@example.test`, '北海道'); await wait('move@example.test', '東北'); areas.push('北海道'); await k.adm('/admin/waitlist', { area: '北海道' }); const saved = backup(k); // 始めた直後で、まだだれにも送っていない
+    k.tick(k.HOUR); await k.cron(); assert.equal(k.q('SELECT * FROM waitlist').length, 2); await wait('move@example.test', '関西'); k.mails.length = 0;
+    const p = place(k, saved); assert.equal(p.q('SELECT * FROM waitlist').length, 7); const { first } = await p.clean(backup(k)); assert.equal(first['首都圏の外で待つ人'], 7); const sent = () => k.mails.map((m) => m.to).filter((x) => x !== 'owner@example.test'); assert.deepEqual(sent(), []);
+    assert.deepEqual(p.q('SELECT area, next_at FROM waitlist ORDER BY area').map((w) => [w.area, w.next_at]), [['北海道', null], ['関西', null]]); await k.adm('/admin/waitlist', { area: '北海道' }); await k.cron(); assert.deepEqual(sent(), ['w5@example.test']);
+  } finally { areas.length = n; }
 });

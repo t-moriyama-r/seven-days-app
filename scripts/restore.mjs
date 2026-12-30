@@ -44,7 +44,7 @@ function fix(now, back, have, mark, backMark) {
   if (marked(now, backMark)) stop('now.sql と back.sql が逆です。');
   if (!applied && last(now) <= last(back)) stop('now.sql に、back.sql より新しい記録がありません。戻したあとに取り直したか、2つのファイルが逆です。');
   const by = (db, t, k = 'id') => new Map(rows(db, `SELECT * FROM ${t}`).map((r) => [r[k], r])), all = (t) => rows(back, `SELECT * FROM ${t}`);
-  const users = by(now, 'users'), matches = by(now, 'matches'), waits = by(now, 'waitlist', 'email_hash'), reports = by(back, 'reports'), known = by(back, 'users');
+  const users = by(now, 'users'), matches = by(now, 'matches'), waits = new Map([...by(now, 'waitlist', 'email_hash')].map(([k, w]) => [k, { ...w, next_at: null }])), waiting = by(back, 'waitlist', 'email_hash'), reports = by(back, 'reports'), known = by(back, 'users');
   const was = (r) => users.get(r.id), unsure = all('users').filter((u) => u.gender && u.status !== 'left' && !was(u)); // 退会しても行は30日残る。登録が済んだ人の行がないのは、失われたとき
   if (unsure.length) stop(`退会したか確かめられない人 ${unsure.length}人。now.sql から会員の行が失われています。`);
   const sameMatch = (test) => all('matches').map((m) => [m, matches.get(m.id)]).filter(([m, x]) => x && m.ended_at === null && test(m, x));
@@ -76,7 +76,8 @@ function fix(now, back, have, mark, backMark) {
     '登録を断る人': [...barred.values()].filter((r) => bans.get(r.person_key)?.until !== r.until).map((r) => insert(back, 'banned', r)), 'ブロック': missing('blocks'), '一度マッチした2人': missing('pairs', (r) => !again.has(`${r.a_key},${r.b_key}`)), '運営の記録': missing('audit_log'),
     // 控えのあとに登録した人の行はないので、だれのことかは照合用の値だけで持つ
     '通報': rows(now, 'SELECT * FROM reports').filter((r) => reports.get(r.id)?.status !== r.status).map((r) => insert(back, 'reports', { ...r, reporter_id: known.has(r.reporter_id) ? r.reporter_id : null, target_id: known.has(r.target_id) ? r.target_id : null })),
-    '首都圏の外で待つ人': [...missing('waitlist'), ...all('waitlist').filter((w) => !waits.has(w.email_hash)).map((w) => `DELETE FROM waitlist WHERE email_hash=${lit(w.email_hash)};`)],
+    // 片付けの間に知らせを送ると、もう送った人を待つ人に戻してしまう。送る時刻を外して、止めておく
+    '首都圏の外で待つ人': [...[...waits.values()].filter((w) => columns(back, 'waitlist').some((c) => (w[c.name] ?? null) !== (waiting.get(w.email_hash)?.[c.name] ?? null))).map((w) => insert(back, 'waitlist', w)), ...all('waitlist').filter((w) => !waits.has(w.email_hash)).map((w) => `DELETE FROM waitlist WHERE email_hash=${lit(w.email_hash)};`)],
     'ログイン': ['sessions', 'login_codes'].filter((t) => all(t).length).map((t) => `DELETE FROM ${t};`),
     '送る前のお知らせ': !applied && tables(back).some((t) => t.name === 'mail_queue') && all('mail_queue').length ? ['DELETE FROM mail_queue;'] : [], // もう送ったものや、終わったことの知らせが混ざる
     '退会か停止になった人の年齢確認': quiet.map((a) => `UPDATE age_checks SET status='expired', file_key=NULL, doc_type='' WHERE id=${lit(a.id)}; UPDATE users SET age_status='none' WHERE id=${lit(a.user_id)} AND age_status='pending';`),
