@@ -63,7 +63,7 @@ const Agree = (c: C, to: string, error?: string, status: 200 | 400 = 200) => c.h
   <p>変わったところを読んで、同意すると続けて使えます。</p><ul class="notes">{changesSince(c.get('user').agreed_terms).map((x) => <li>{x}</li>)}</ul>
   <form class="form" method="post" action="/agree"><input type="hidden" name="to" value={to} /><Consents /><button class="btn wide">同意して続ける</button></form>
   <p class="note">この画面で止まっている間も、マッチの7日は進みます。</p>
-  {stageOf(c.get('user')) === 'ready' ? <><a class="later" href="/ended">困ったことがあるときは、同意しなくても通報できます</a><Danger /></> : null}
+  {stageOf(c.get('user')) === 'ready' ? <><a class="later" href="/ended">困ったことがあるときは、同意しなくても通報できます</a><Danger />{c.get('user').news ? <a class="later" href="/me/mail">マッチとメッセージのお知らせのメールを止める</a> : null}</> : null}
   <form method="post" action="/logout"><button class="btn line wide">ログアウト</button></form><a class="later" href="/me/leave">同意せずに退会する</a></main></Page>, status);
 member.get('/agree', (c) => { const to = inside(c.req.query('to')); return mustAgree(c.get('user')) ? Agree(c, to, c.req.query('undone') ? 'いまの操作は、まだ終わっていません。同意したあとに、もう一度お試しください。' : undefined) : go(c, to); });
 member.post('/agree', async (c) => {
