@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
 import { sessionUser, stageOf } from '../core/auth.ts';
 import { ageOf, cleanJpeg, dayLabel, jstDay, pick, timeLabel } from '../core/util.ts';
-import { DAY, DOC_TYPES, LIMITS, OPEN_AREAS, OTHER_AREAS, OUTSIDE, REPORT } from '../core/config.ts';
+import { closedAreas, DAY, DOC_TYPES, LIMITS, OPEN_AREAS, OUTSIDE, REPORT } from '../core/config.ts';
 import { all, dropFiles, dropped, kept, one, putFile, rateLimit, readFile, run, st, tellOperator, willDropOf } from '../core/db.ts';
 import type { AppEnv, C, Deps, User } from '../core/deps.ts';
 import { changesSince, TERMS } from '../core/terms.ts';
@@ -94,9 +94,9 @@ member.post('/start/basic', async (c) => {
 });
 member.get('/start/outside', (c) => (stageOf(c.get('user')) !== 'basic' ? go(c, '/home') : c.html(<Page title="首都圏から始めています"><Head title="首都圏から始めています" back="/start/basic" /><main class="pad">
   <p>マッチしても会いに行けないことを減らすため、いまは{OPEN_AREAS.join('、')}だけで登録できます。</p>
-  <form class="form" method="post" action="/start/outside"><label for="area">住んでいる地域</label><Options name="area" all={OTHER_AREAS} /><p class="note">開いたときに1回だけメールで知らせます。地域とメールアドレスだけを残し、いまの登録は消します。</p><button class="btn wide">開いたら知らせてもらう</button></form></main></Page>)));
+  <form class="form" method="post" action="/start/outside"><label for="area">住んでいる地域</label><Options name="area" all={closedAreas()} /><p class="note">開いたときに1回だけメールで知らせます。地域とメールアドレスだけを残し、いまの登録は消します。</p><button class="btn wide">開いたら知らせてもらう</button></form></main></Page>)));
 member.post('/start/outside', async (c) => {
-  const d = c.get('deps'), u = c.get('user'), area = pick(OTHER_AREAS, (await c.req.parseBody()).area); if (stageOf(u) !== 'basic') return go(c, '/home');
+  const d = c.get('deps'), u = c.get('user'), area = pick(closedAreas(), (await c.req.parseBody()).area); if (stageOf(u) !== 'basic') return go(c, '/home');
   if (!area) return go(c, '/start/outside');
   const email = await d.keys.open('email:' + u.id, u.email_enc!);
   await d.db.batch([st(d, 'INSERT OR REPLACE INTO waitlist (email_hash,email_enc,area,created_at) VALUES (?,?,?,?)', u.email_hash!, await d.keys.seal('wait:' + u.email_hash, email), area, d.now()), ...keepApart(d, u.person_key, d.now() + LIMITS.personKeyDays * DAY), st(d, 'DELETE FROM users WHERE id=?', u.id)]);

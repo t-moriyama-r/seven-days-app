@@ -45,7 +45,7 @@ npm run dev
 
 会員が何人になると無料枠が足りなくなるかは [docs/limits.md](docs/limits.md) に、データの控えと戻し方は [docs/backup.md](docs/backup.md) にあります。`npm run test:restore` で、手元で最後まで確かめられます。
 
-登録できる地域は `src/core/config.ts` の `OPEN_AREAS` で決めています。規約とプライバシーポリシーに出す運営者名、連絡先、施行日は、同じファイルの `LEGAL` に入れます。本文は `src/views/legal.tsx` にあります。
+登録できる地域は `src/core/config.ts` の `OPEN_AREAS` で決めています。広げたら、運営の画面の「待っている人」から、開くのを待っていた人にメールで知らせます。規約とプライバシーポリシーに出す運営者名、連絡先、施行日は、同じファイルの `LEGAL` に入れます。本文は `src/views/legal.tsx` にあります。
 
 利用規約かプライバシーポリシーの中身を変えたら、`src/core/terms.ts` に変わったところを1行足します。足すと、会員が次に開いたときに同意の画面が出ます。
 
