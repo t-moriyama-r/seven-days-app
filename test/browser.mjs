@@ -75,7 +75,8 @@ async function join(g, email, name, gender, shots) {
   await fill(g, { 'ニックネーム(10文字まで)': name, '仕事(12文字まで)': 'インテリアデザイナー見習', '自己紹介(200文字まで)': ABOUT }); await next(g, '次へ');
   await see('年齢確認'); await fill(g, { 書類の種類: '運転免許証' }); await (await g.$('#doc_file')).uploadFile('.tmp/card.jpg'); const cv = await g.waitForSelector('canvas', { visible: true });
   await cv.scrollIntoView(); const r = await cv.boundingBox(); await g.mouse.move(r.x + 20, r.y + 20); await g.mouse.down(); await g.mouse.move(r.x + 150, r.y + 60, { steps: 3 }); await g.mouse.up();
-  await see('年齢確認の画像'); await next(g, 'この画像を送る'); await see('年齢の確認中');
+  await see('年齢確認の画像'); await g.evaluate(() => { const real = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = (ms) => { sessionStorage.setItem('wait', ms); return real(ms); }; });
+  await next(g, 'この画像を送る'); assert.ok((await g.evaluate(() => Number(sessionStorage.getItem('wait')))) > 30_000, '画像の送信を、文と同じ30秒で打ち切っています'); await see('年齢の確認中');
 }
 before(async () => {
   mkdirSync(SHOTS, { recursive: true }); const pics = JSON.parse(readFileSync('demo/pics.json', 'utf8')); // 架空の書類と人の絵

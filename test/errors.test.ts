@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createApp } from '../src/app.tsx';
+import { waitMs } from '../src/client/index.ts';
 import { kit } from './kit.ts';
 
 const JS = { Accept: 'application/json' }, noOf = (html: string) => html.match(/name="no" value="([\w-]+)"/)![1]!;
@@ -46,4 +47,19 @@ test('E6 途中で失敗したときの画面は、次にすることを1つだ�
 test('E7 通報の上限をこえても、選んだ理由と書いた内容が残る', async () => {
   const { k, a, id } = await talk(), f = { category: 'そのほか', detail: 'こまったこと', block: '1' }; for (let i = 0; i < 10; i++) await a.req(`/report/${id}`, { category: 'そのほか' });
   const r = await a.req(`/report/${id}`, f); assert.equal(r.status, 429); assert.match(r.text, /明日、もう一度/); assert.match(r.text, /<option value="そのほか" selected/); assert.match(r.text, />こまったこと<\/textarea>/); assert.match(r.text, /name="block" value="1" checked/); assert.doesNotMatch(r.text, /name="talk" value="1" checked/); assert.equal(k.q('SELECT * FROM reports').length, 10);
+});
+test('E8 送りすぎで断る前に、同じ番号の同じ文が届いていないかを見て、届いていれば届いたと伝える', async () => {
+  const { k, a, url, sent } = await talk(), no = noOf((await a.req(url)).text), f = { body: '土曜はどうですか', no }; await a.req(url, f); for (let i = 0; i < 30; i++) await a.req(url, { body: `${i}` }); const n = sent();
+  assert.equal((await a.req(url, { body: '別の文', no }, JS)).status, 429); assert.equal((await a.req(url, { body: '番号なし' }, JS)).status, 429);
+  const r = await a.req(url, f, JS); assert.deepEqual([r.status, JSON.parse(r.text)], [200, { to: url }]); assert.equal((await a.req(url, f)).to, url); assert.equal(sent(), n); assert.ok(k.q('SELECT n FROM rate_limits WHERE k LIKE ?', 'msg:%')[0].n > 30);
+});
+test('E9 返事を待つ長さは、文なら30秒。画像は、上り128kbpsの半分の速さでも送り終わる長さにする', () => {
+  const form = (o: Record<string, string | Blob>) => { const f = new FormData(); for (const [k, v] of Object.entries(o)) f.append(k, v); return f; }, secs = (bytes: number) => waitMs(form({ doc_type: '運転免許証', image: new Blob([new Uint8Array(bytes)]) })) / 1000;
+  assert.equal(waitMs(form({ body: 'あ'.repeat(1000), no: 'x'.repeat(22) })), 30_000); for (const n of [300_000, 510_000, 600_000]) assert.ok(secs(n) > n / 8000 + 20 && secs(n) < 120, `${n}: ${secs(n)}`);
+});
+test('E10 使わなかった本文は、どの断り方でも最後まで読み捨てる。大きすぎるものは、決めたところで読むのをやめる', async () => {
+  const { k } = await talk(); await new k.Person('').req('/'); const MB = 1_000_000, app = (no: 413 | null) => createApp(() => k.deps, () => no); let read = 0, stopped = false;
+  const post = async (no: 413 | null, size: number, headers: Record<string, string> = {}) => { read = 0; stopped = false; const body = new ReadableStream({ pull(c) { if (read >= size) return c.close(); read += MB; c.enqueue(new Uint8Array(MB)); }, cancel() { stopped = true; } }, { highWaterMark: 0 }); return (await app(no).request('https://app.test/me/photo', { method: 'POST', body, headers, duplex: 'half' } as RequestInit)).status; };
+  assert.deepEqual([await post(413, 3 * MB), read, stopped], [413, 3 * MB, false]); assert.deepEqual([await post(null, MB), read], [303, MB]); // ログインが切れた人
+  assert.deepEqual([await post(413, Infinity), read, stopped], [413, 11 * MB, true]); assert.deepEqual([await post(413, 11 * MB, { 'Content-Length': String(11 * MB) }), read], [413, 0]);
 });

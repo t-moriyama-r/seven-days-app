@@ -9,7 +9,7 @@ import type { AppEnv, C, Deps, User } from '../core/deps.ts';
 import { changesSince, TERMS } from '../core/terms.ts';
 import { checkMessage, checkProfile } from '../core/moderation.ts';
 import { CARD, FROM, keepApart, nextCard, visibleCard, VISIBLE, type Card } from '../core/people.ts';
-import { block, end, endedMatch, endedMatches, leave, like, markRead, matchFor, matchWith, messages, met, myMatches, report, send, unread, type Match, type Msg } from '../week/match.ts';
+import { arrived, block, end, endedMatch, endedMatches, leave, like, markRead, matchFor, matchWith, messages, met, myMatches, report, send, unread, type Match, type Msg } from '../week/match.ts';
 import { KEEP_MS, leftLabel, leftPercent, leftShort, WARN_MS } from '../week/rules.ts';
 import { Empty, Face, Flash, Head, Icon, LinkRow, Options, Page, PersonBody, Prog, Ring, Tabs } from '../views/ui.tsx';
 
@@ -228,11 +228,11 @@ member.get('/talk/:id/new', async (c) => {
   await markRead(d, u.id, id, ms.at(-1)!.at); return c.html(<>{lines(ms, [], c.req.query('day'))}</>);
 });
 member.post('/talk/:id', async (c) => {
-  const d = c.get('deps'), u = c.get('user'), id = c.req.param('id'), f = await c.req.parseBody(), body = text(f.body, LIMITS.messageLength), to = `/talk/${id}`, js = byScript(c); if (!body) return js ? c.json({ to }) : go(c, to);
+  const d = c.get('deps'), u = c.get('user'), id = c.req.param('id'), f = await c.req.parseBody(), body = text(f.body, LIMITS.messageLength), to = `/talk/${id}`, js = byScript(c), sent = () => (js ? c.json({ to }) : go(c, to)); if (!body) return sent();
   const no = typeof f.no === 'string' && /^[\w-]{16,64}$/.test(f.no) ? f.no : null, stop = (error: string, status: 400 | 429) => (js ? c.json({ error }, status) : Room(c, { error, draft: body, no, status }));
   const bad = checkMessage(body); if (bad) return stop(bad, 400);
-  if (!(await rateLimit(d, 'msg:' + u.id, 30, 60_000))) return stop('続けて送りすぎています。1分ほど待って、もう一度送ってください。', 429);
-  if (await send(d, u.id, id, body, no)) return js ? c.json({ to }) : go(c, to);
+  if (!(await rateLimit(d, 'msg:' + u.id, 30, 60_000))) return (await arrived(d, u.id, id, body, no)) ? sent() : stop('続けて送りすぎています。1分ほど待って、もう一度送ってください。', 429);
+  if (await send(d, u.id, id, body, no)) return sent();
   const title = 'このマッチは終わりました', note = 'メッセージは送られていません。'; return js ? c.json({ error: `${title}。${note}` }, 404) : gone(c, title, note);
 });
 member.post('/talk/:id/met', async (c) => { await met(c.get('deps'), c.get('user').id, c.req.param('id')); return go(c, `/talk/${c.req.param('id')}`); });

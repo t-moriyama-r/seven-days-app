@@ -1,5 +1,7 @@
 import { leftLabel, leftPercent } from '../week/rules.ts';
 export interface Net { post(url: string, body: FormData): Promise<Response>; get(url: string): Promise<Response>; go(url: string): void }
+/** 返事を待つ長さ。文は30秒。画像は、1秒に8KBしか送れない回線でも送り終わるまで延ばす */
+export const waitMs = (body: FormData) => 30_000 + [...body.values()].reduce((n, v) => n + (typeof v === 'string' ? 0 : v.size), 0) / 8;
 const jpeg = (c: HTMLCanvasElement, q: number) => new Promise<Blob>((ok, ng) => c.toBlob((b) => (b ? ok(b) : ng(new Error('画像を作れませんでした'))), 'image/jpeg', q));
 async function jpegUnder(c: HTMLCanvasElement, max: number): Promise<Blob> { for (let q = 0.86; q > 0.2; q -= 0.12) { const b = await jpeg(c, q); if (b.size <= max) return b; } throw new Error('画像を小さくできませんでした'); }
 const load = async (f: File) => { try { return await createImageBitmap(f, { imageOrientation: 'from-image' }); } catch { throw new Error('この画像は開けませんでした。JPEGかPNGの画像でお試しください。'); } };

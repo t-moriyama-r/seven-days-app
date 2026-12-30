@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { Agent, request } from 'node:http';
 import { after, before, test } from 'node:test';
 import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
 import { statements } from '../scripts/migrations.mjs';
@@ -72,6 +73,11 @@ test('C8 同じ送信が同時に何回届いても、メッセージは1通だ�
   const a = await person('みお', '女性', 'h@example.test'), b = await person('そうた', '男性', 'i@example.test'); await a.req(`/u/${b.id}/like`, { from: '/search' }); const url = (await b.req(`/u/${a.id}/like`, { from: '/likes' })).to.replace('/new-match', '');
   const no = (await a.req(url)).text.match(/name="no" value="([^"]+)"/)[1], rs = await Promise.all(Array.from({ length: 5 }, () => a.req(url, { body: '土曜はどうですか', no }, { Accept: 'application/json' }))); for (const r of rs) assert.deepEqual(JSON.parse(r.text), { to: url });
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM messages WHERE match_id=?').bind(url.split('/')[2]).first()).n, 1);
+});
+test('C9 本文を使わずに断っても、同じ接続で次の送信ができる', async () => {
+  const at = new URL(await mf.ready), origin = `http://localhost:${at.port}`, agent = new Agent({ keepAlive: true, maxSockets: 1 }), sockets = new Set(), big = Buffer.alloc(1_100_000);
+  const post = (path, body, Origin = origin) => new Promise((ok, ng) => { const q = request({ host: at.hostname, port: at.port, path, method: 'POST', agent, headers: { Host: `localhost:${at.port}`, Origin, 'Content-Type': 'application/octet-stream', 'Content-Length': body.length } }, (r) => { sockets.add(q.socket); r.resume().on('end', () => ok(r.statusCode)).on('error', ng); }); q.on('error', ng).end(body); });
+  try { for (let i = 0; i < 5; i++) assert.deepEqual([await post('/me/photo', big), await post('/me', big, 'https://evil.example'), await post('/me/photo', big.subarray(0, 510_000))], [413, 403, 303]); assert.equal(sockets.size, 1); } finally { agent.destroy(); } // 最後の1つは、ログインが切れた人の写真
 });
 test('C4 運営の画面は、正しい署名がなければ開かない', async () => {
   const t = async (o, k, h) => (await new Browser('').req('/admin', undefined, { 'Cf-Access-Jwt-Assertion': await jwt(o, k, h) })).status; assert.equal(await t(), 200); assert.equal((await new Browser('').req('/admin')).status, 404);

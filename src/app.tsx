@@ -8,11 +8,16 @@ import { Empty, Page } from './views/ui.tsx';
 
 /** 受け付ける前に断るときの番号 */
 export type Refused = 403 | 405 | 413;
+/** 使わなかった本文を、ためずに読み捨てる。読み残すと接続ごと切れ、断った理由も次の送信も届かないことがある。max をこえるものは、読むのをやめる */
+async function skim({ body, bodyUsed, headers }: Request, max = 10_000_000): Promise<void> {
+  if (!body || bodyUsed || Number(headers.get('Content-Length')) > max) return;
+  const r = body.getReader(); try { for (let n = 0; n <= max;) { const { done, value } = await r.read(); if (done) return; n += value.byteLength; } await r.cancel(); } catch { /* 送る側が先に切った */ }
+}
 /** guard は、操作を受け付ける前の確かめ。断るなら番号を返す */
 export function createApp(deps: (c: Context) => Deps | Promise<Deps>, guard: (req: Request) => Refused | null = () => null) {
   const app = new Hono<AppEnv>();
   app.use('*', async (c, next) => {
-    await next();
+    await next(); await skim(c.req.raw);
     const h = c.res.headers;
     h.set('Cache-Control', 'no-store'); // 消えたはずの会話が、端末や中継の機器に残らないようにする
     const cf = c.get('deps')?.human && /^\/login(\/verify)?$/.test(c.req.path) ? ' https://challenges.cloudflare.com' : '';
