@@ -5,6 +5,7 @@ import type { Deps, User } from '../core/deps.ts';
 import { FROM, keepApart, VISIBLE, type Card } from '../core/people.ts';
 import { stopText, type Notice } from '../core/stop.ts';
 import { jstDay } from '../core/util.ts';
+import { queueMatch, queueTalk, seenTalk } from './news.ts';
 import { alive, endedAt, KEEP_MS, MATCH_MS } from './rules.ts';
 
 const MONTH = `strftime('%Y-%m', m.created_at/1000+32400, 'unixepoch')`;
@@ -31,7 +32,7 @@ export async function like(d: Deps, me: User, other: Card): Promise<{ matchId: s
         AND NOT EXISTS (SELECT 1 FROM blocks WHERE (from_key=a.person_key AND to_key=b.person_key) OR (from_key=b.person_key AND to_key=a.person_key))`, id, a, b, now, now + MATCH_MS),
     st(d, `INSERT INTO pairs (a_key,b_key) SELECT MIN(a.person_key,b.person_key), MAX(a.person_key,b.person_key) FROM matches m JOIN users a ON a.id=m.a_id JOIN users b ON b.id=m.b_id WHERE m.id=?`, id),
     st(d, 'DELETE FROM likes WHERE EXISTS (SELECT 1 FROM matches WHERE id=?1) AND ((from_id=?2 AND to_id=?3) OR (from_id=?3 AND to_id=?2))', id, a, b),
-    count(d, 'matched', 'm.id=?', id),
+    count(d, 'matched', 'm.id=?', id), queueMatch(d, id, other.id),
   ]);
   return { matchId: (await matchFor(d, me.id, id))?.id ?? null };
 }
@@ -71,10 +72,11 @@ export async function send(d: Deps, me: string, matchId: string, text: string, n
     count(d, 'talked', `${mine} AND (m.talked | CASE WHEN m.a_id=?2 THEN 1 ELSE 2 END)=3 AND m.talked<>3`, matchId, me, now), // 2人とも1通は送ったマッチ
     st(d, `UPDATE matches AS m SET last_at=?3, last_sender=?2, talked=m.talked | CASE WHEN m.a_id=?2 THEN 1 ELSE 2 END WHERE ${mine}
       AND EXISTS (SELECT 1 FROM messages WHERE seq=(SELECT MAX(seq) FROM messages WHERE match_id=?1) AND sender_id=?2 AND created_at=?3)`, matchId, me, now), // もう届いていたときは、最後の時刻を変えない
+    queueTalk(d, matchId, me),
   ]);
   return r[0]!.meta.changes === 1 || (await arrived(d, me, matchId, text, no));
 }
-export const markRead = (d: Deps, me: string, id: string, upTo: number) => run(d, 'UPDATE matches SET a_read_at=CASE WHEN a_id=?1 THEN ?2 ELSE a_read_at END, b_read_at=CASE WHEN b_id=?1 THEN ?2 ELSE b_read_at END WHERE id=?3 AND (a_id=?1 OR b_id=?1)', me, upTo, id);
+export const markRead = (d: Deps, me: string, id: string, upTo: number) => d.db.batch([st(d, 'UPDATE matches SET a_read_at=CASE WHEN a_id=?1 THEN ?2 ELSE a_read_at END, b_read_at=CASE WHEN b_id=?1 THEN ?2 ELSE b_read_at END WHERE id=?3 AND (a_id=?1 OR b_id=?1)', me, upTo, id), seenTalk(d, me)]);
 
 /** 「会った」を押す。2人目が押したときに、同じ文の中で時計を外す */
 export async function met(d: Deps, me: string, matchId: string): Promise<boolean> {
@@ -106,7 +108,7 @@ export const block = (d: Deps, me: string, other: string) => d.db.batch([
 const leaving = (d: Deps, id: string, key: string, waitlistToo: boolean) => [
   ...endWhere(d, 'left', '(m.a_id=?2 OR m.b_id=?2)', id),
   ...keepApart(d, key, d.now() + LIMITS.personKeyDays * DAY),
-  ...['profiles', 'photos', 'age_checks', 'sessions', 'mail_queue'].map((t) => st(d, `DELETE FROM ${t} WHERE user_id=?`, id)),
+  ...['profiles', 'photos', 'age_checks', 'sessions', 'mail_queue', 'news_queue'].map((t) => st(d, `DELETE FROM ${t} WHERE user_id=?`, id)),
   st(d, 'DELETE FROM likes WHERE from_id=?1 OR to_id=?1', id), st(d, 'DELETE FROM passes WHERE from_id=?1 OR to_id=?1', id),
   ...(waitlistToo ? ['login_codes', 'waitlist'] : ['login_codes']).map((t) => st(d, `DELETE FROM ${t} WHERE email_hash=(SELECT email_hash FROM users WHERE id=?)`, id)),
   st(d, "UPDATE users SET status='left', left_at=?2, email_hash=NULL, email_enc=NULL, gender=NULL, birth_year=NULL, area=NULL, age_status='none' WHERE id=?1", id, d.now()),
@@ -130,7 +132,7 @@ const stopping = (d: Deps, id: string, tell: Notice | undefined, over: boolean, 
   return [
     ...(tell ? [st(d, `INSERT INTO audit_log (actor,action,target,at,note) SELECT ?2,?3,?1,?4,?5 WHERE ${due}`, id, tell.by, tell.why ? 'stop_told' : 'stop_quiet', now, tell.why)] : []),
     ...(tell?.found ? [st(d, `INSERT INTO audit_log (actor,action,target,at,note) SELECT ?2,'member_stop',?1,?3,?4 WHERE ${ACTIVE}`, id, tell.by, now, tell.found)] : []),
-    st(d, `DELETE FROM mail_queue WHERE user_id=?1 AND ${due}`, id), ...queue,
+    st(d, `DELETE FROM mail_queue WHERE user_id=?1 AND ${due}`, id), st(d, 'DELETE FROM news_queue WHERE user_id=?', id), ...queue,
     ...endWhere(d, 'suspended', '(m.a_id=?2 OR m.b_id=?2)', id),
     st(d, 'DELETE FROM sessions WHERE user_id=?', id), st(d, 'DELETE FROM likes WHERE from_id=?1 OR to_id=?1', id),
     st(d, "UPDATE users SET status='suspended', suspended_at=?2 WHERE id=?1 AND status='active'", id, now),

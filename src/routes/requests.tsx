@@ -21,12 +21,12 @@ const File = ({ own, now }: { own: Own; now: number }) => <>{raw('<!DOCTYPE html
   {own.users.map((u) => <><h2>{u.left_at ? '情報を消した登録' : '登録'}</h2><Rows all={[
     ['メールアドレス', u.email], ['性別', u.gender && { f: '女性', m: '男性' }[u.gender]], ['生まれた年', u.birth_year && `${u.birth_year}年`], ['住んでいる地域', u.area], ['ニックネーム', u.nickname], ['仕事', u.job], ['自己紹介', u.about],
     ['写真', u.photo && <>{PHOTO[u.photo]}<br />{u.picture ? <img src={`data:image/jpeg;base64,${u.picture}`} alt="あなたの写真" /> : '画像を読めませんでした。'}</>], ['年齢の確認', u.left_at ? null : `${AGE[u.age_status]}${u.reason ? `(${u.reason})` : ''}`],
-    ['登録した日時', at(u.created_at)], ['規約に同意した日時', u.agreed_at && `${at(u.agreed_at)}(規約の番号 ${u.agreed_terms})`], ['最後にログインしたか、年齢の確認が動いた日時', u.seen_at ? at(u.seen_at) : null], ['情報を消した日時', u.left_at && at(u.left_at)],
+    ['マッチとメッセージのメールのお知らせ', u.left_at ? null : u.news ? '受け取る' : '止めている'], ['登録した日時', at(u.created_at)], ['規約に同意した日時', u.agreed_at && `${at(u.agreed_at)}(規約の番号 ${u.agreed_terms})`], ['最後にログインしたか、年齢の確認が動いた日時', u.seen_at ? at(u.seen_at) : null], ['情報を消した日時', u.left_at && at(u.left_at)],
     ['送ったいいね', u.left_at ? null : `${u.likes}件`], ['見送った相手', u.left_at ? null : `${u.passes}人`], ['続いているマッチ', u.left_at ? null : `${u.live}件`], [`終わって${KEEP}日以内のマッチ`, `${u.ended}件`], ['あなたが送り、まだ残っているメッセージ', `${u.sent}通`]]} /></>)}
   {own.wait ? <><h2>始まるのを待っている地域</h2><Rows all={[['メールアドレス', own.wait.email], ['地域', own.wait.area], ['受け付けた日時', at(own.wait.created_at)]]} /></> : null}
   {own.blocks ? <><h2>ブロックした相手</h2><p>{own.blocks}人</p></> : null}
   {own.reports.length ? <><h2>あなたが送った通報</h2>{own.reports.map((r) => <Rows all={[['送った日時', at(r.created_at)], ['理由', r.category], ['くわしい内容', r.text], ['会話', r.talk ? '添えた' : '添えていない']]} />)}</> : null}
-  <h2>入れていないもの</h2><p>次のものは、あるかどうかにかかわらず入れていません。</p><ul><li>相手の名前や、だれのことかが分かる情報、相手が書いた文</li><li>いいね、見送り、マッチ、メッセージの日時と、「会った」の記録、どこまで読んだか</li><li>終わったマッチの記録に写してある、あなたのニックネーム</li><li>メッセージの本文。続いているチャットは、アプリの画面で読めます。終わったマッチのものは、通報に備えて暗号化して残し、マッチが終わってから{KEEP}日で消します</li><li>年齢を確かめる書類の画像。確かめたらすぐ、長くても{LIMITS.ageImageHours}時間で消します</li><li>確認を待っている書類の種類と送った日時、写真を送った日時</li><li>ログインの期限、確認コード、送る前のお知らせ</li><li>ほかの方からの通報、あなたが送った通報への対応、利用の停止、運営者のメモと操作の記録に関わること</li><li>同じ人を見分けるための、元に戻せない値と、短い間だけ持つ操作の回数</li></ul></body></html></>;
+  <h2>入れていないもの</h2><p>次のものは、あるかどうかにかかわらず入れていません。</p><ul><li>相手の名前や、だれのことかが分かる情報、相手が書いた文</li><li>いいね、見送り、マッチ、メッセージの日時と、「会った」の記録、どこまで読んだか</li><li>終わったマッチの記録に写してある、あなたのニックネーム</li><li>メッセージの本文。続いているチャットは、アプリの画面で読めます。終わったマッチのものは、通報に備えて暗号化して残し、マッチが終わってから{KEEP}日で消します</li><li>年齢を確かめる書類の画像。確かめたらすぐ、長くても{LIMITS.ageImageHours}時間で消します</li><li>確認を待っている書類の種類と送った日時、写真を送った日時</li><li>ログインの期限、確認コード、送る前のお知らせ、最後にメッセージのお知らせを送った日時</li><li>ほかの方からの通報、あなたが送った通報への対応、利用の停止、運営者のメモと操作の記録に関わること</li><li>同じ人を見分けるための、元に戻せない値と、短い間だけ持つ操作の回数</li></ul></body></html></>;
 
 type Shell = (p: { title: string; on: string; children?: Child }) => Child;
 export function requests(Adm: Shell) {

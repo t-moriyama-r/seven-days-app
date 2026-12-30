@@ -11,6 +11,7 @@ import { checkMessage, checkProfile } from '../core/moderation.ts';
 import { words } from '../core/words.ts';
 import { CARD, FROM, keepApart, nextCard, visibleCard, VISIBLE, type Card } from '../core/people.ts';
 import { arrived, block, end, endedMatch, endedMatches, leave, like, markRead, matchFor, matchWith, messages, met, myMatches, report, send, unread, type Match, type Msg } from '../week/match.ts';
+import { seenAll, setNews } from '../week/news.ts';
 import { KEEP_MS, leftLabel, leftPercent, leftShort, WARN_MS } from '../week/rules.ts';
 import { Empty, Face, Flash, Head, Icon, LinkRow, Options, Page, PersonBody, Prog, Ring, Tabs } from '../views/ui.tsx';
 
@@ -19,8 +20,8 @@ const go = (c: C, to: string) => c.redirect(to, 303);
 const gone = (c: C, title = '見つかりません', body = '終わったか、表示できない相手です。') => c.html(<Page title={title}><Head title={title} back="/talk" /><main class="pad"><Empty title={title}><p>{body}</p><a class="btn line" href="/talk">チャットの一覧へ</a></Empty></main></Page>, 404);
 /** 登録のあとに規約が変わり、まだ同意し直していない人か。番号が読めないときも、同意していないものとして止める */
 const mustAgree = (u: User) => stageOf(u) !== 'basic' && !(u.agreed_terms >= TERMS);
-/** 同意し直す前でも使えるところ。通報、ブロック、マッチを終えること */
-const SAFETY = /^\/(ended|report\/[^/]+|u\/[^/]+\/report|talk\/[^/]+\/end)$/;
+/** 同意し直す前でも使えるところ。通報、ブロック、マッチを終えること、お知らせを止めること */
+const SAFETY = /^\/(ended|me\/mail|report\/[^/]+|u\/[^/]+\/report|talk\/[^/]+\/end)$/;
 member.use('*', async (c, next) => {
   const u = await sessionUser(c.get('deps'), c.get('deps').session.read(c));
   if (!u) return byScript(c) ? c.json({ error: 'ログインの期限が切れました。画面を開き直して、ログインしてください。' }, 401) : go(c, '/login');
@@ -62,7 +63,7 @@ const Agree = (c: C, to: string, error?: string, status: 200 | 400 = 200) => c.h
   <p>変わったところを読んで、同意すると続けて使えます。</p><ul class="notes">{changesSince(c.get('user').agreed_terms).map((x) => <li>{x}</li>)}</ul>
   <form class="form" method="post" action="/agree"><input type="hidden" name="to" value={to} /><Consents /><button class="btn wide">同意して続ける</button></form>
   <p class="note">この画面で止まっている間も、マッチの7日は進みます。</p>
-  {stageOf(c.get('user')) === 'ready' ? <><a class="later" href="/ended">困ったことがあるときは、同意しなくても通報できます</a><Danger /></> : null}
+  {stageOf(c.get('user')) === 'ready' ? <><a class="later" href="/ended">困ったことがあるときは、同意しなくても通報できます</a><Danger />{c.get('user').news ? <a class="later" href="/me/mail">マッチとメッセージのお知らせのメールを止める</a> : null}</> : null}
   <form method="post" action="/logout"><button class="btn line wide">ログアウト</button></form><a class="later" href="/me/leave">同意せずに退会する</a></main></Page>, status);
 member.get('/agree', (c) => { const to = inside(c.req.query('to')); return mustAgree(c.get('user')) ? Agree(c, to, c.req.query('undone') ? 'いまの操作は、まだ終わっていません。同意したあとに、もう一度お試しください。' : undefined) : go(c, to); });
 member.post('/agree', async (c) => {
@@ -186,7 +187,7 @@ member.get('/photo/:id', async (c) => {
 
 // ---- チャット ----
 member.get('/talk', async (c) => {
-  const d = c.get('deps'), u = c.get('user'), now = d.now(), list = await myMatches(d, u.id);
+  const d = c.get('deps'), u = c.get('user'), now = d.now(); await seenAll(d, u.id); const list = await myMatches(d, u.id);
   const last = new Map((await all<{ match_id: string; body_enc: string }>(d, `SELECT x.match_id, x.body_enc FROM messages x JOIN matches m ON m.id=x.match_id WHERE (m.a_id=?1 OR m.b_id=?1) AND m.ended_at IS NULL AND x.seq=(SELECT MAX(seq) FROM messages y WHERE y.match_id=m.id)`, u.id)).map((r) => [r.match_id, r.body_enc]));
   const Row = async (m: Match) => { const left = m.expires_at === null ? null : m.expires_at - now, body = last.get(m.id), isNew = m.last_sender !== null && m.last_sender !== u.id && m.last_at > m.read_at;
     return <li><a href={`/talk/${m.id}`} class={isNew ? 'unread' : ''}><Ring left={left}><Face id={m.other} name={m.name} photo={m.photo} /></Ring><span class="tx"><b>{m.name}</b><span>{body ? await d.keys.open('msg:' + m.id, body) : 'マッチしました'}</span></span><em class={left === null ? 'kept' : left <= WARN_MS ? 'hot' : ''}>{left === null ? '残る' : leftShort(left)}</em></a></li>; };
@@ -283,7 +284,7 @@ const PHOTO: Record<string, string> = { pending: '確認中', approved: '公開�
 member.get('/me', async (c) => {
   const d = c.get('deps'), u = c.get('user'), ph = await myPhoto(c);
   return c.html(<Page title="マイページ" cls="tabbed"><Head title="マイページ" /><main><div class="mecard"><span class="ava"><Face id={u.id} name={u.nickname!} photo={!!ph} /></span><div><b>{u.nickname} {ageOf(u.birth_year!, d.now())}</b><small>{u.area}</small></div></div>
-    <div class="list"><LinkRow href="/me/edit" label="プロフィール" /><LinkRow href="/me/photo" label="写真" note={ph ? PHOTO[ph.status] : '未登録'} /><LinkRow href="/ended" label="終わったマッチ" /></div>
+    <div class="list"><LinkRow href="/me/edit" label="プロフィール" /><LinkRow href="/me/photo" label="写真" note={ph ? PHOTO[ph.status] : '未登録'} /><LinkRow href="/me/mail" label="メールのお知らせ" note={u.news ? '受け取る' : '止めています'} /><LinkRow href="/ended" label="終わったマッチ" /></div>
     <div class="list"><LinkRow href="/terms" label="利用規約" /><LinkRow href="/privacy" label="プライバシーポリシー" /><LinkRow href="/me/leave" label="退会" /></div><form class="pad" method="post" action="/logout"><button class="btn line wide">ログアウト</button></form></main>
     <Tabs on="/me" {...await badges(d, u)} /></Page>);
 });
@@ -308,6 +309,10 @@ member.post('/me/photo', async (c) => {
   });
   return ok ? c.json({ to: '/me/photo' }) : c.json({ error: '送れませんでした。もう一度お試しください。' }, 500);
 });
+member.get('/me/mail', (c) => { const on = !!c.get('user').news; return c.html(<Page title="メールのお知らせ"><Head title="メールのお知らせ" back="/me" /><main class="pad"><p>{on ? '新しいマッチとメッセージを、メールで知らせています。' : '新しいマッチとメッセージのお知らせを、止めています。'}</p>
+  <ul class="notes"><li>メッセージのお知らせは、1日1回までです。</li><li>相手の名前と、メッセージの内容は書きません。</li><li>アプリで先に見たときは送りません。込み合う日は、届かないことがあります。</li><li>残り24時間のお知らせと、年齢確認や利用の停止など、大事なお知らせは、止めていても届きます。</li></ul>
+  <form method="post" action="/me/mail"><input type="hidden" name="on" value={on ? '0' : '1'} /><button class={`btn wide${on ? ' line' : ''}`}>{on ? 'お知らせを止める' : 'お知らせを受け取る'}</button></form></main></Page>); });
+member.post('/me/mail', async (c) => { await setNews(c.get('deps'), c.get('user').id, (await c.req.parseBody()).on === '1'); return go(c, '/me/mail'); });
 member.get('/me/leave', (c) => c.html(<Page title="退会"><Head title="退会" back="/home" /><main class="pad"><ul class="notes"><li>すべてのマッチが、相手の画面からもすぐに消えます。</li><li>プロフィール、写真、メールアドレスはすぐに消します。</li><li>会話は、通報に備えて30日だけ残し、そのあと完全に消します。</li><li>1年以内に同じアドレスで登録し直しても、一度マッチした相手は出ません。</li></ul>
   <form method="post" action="/me/leave" data-confirm="退会しますか。元に戻せません。"><button class="btn wide danger">退会する</button></form></main></Page>));
 member.post('/me/leave', async (c) => { const d = c.get('deps'); await leave(d, c.get('user').id); d.session.clear(c); return go(c, '/'); });

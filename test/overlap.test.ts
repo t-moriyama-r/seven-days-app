@@ -59,7 +59,7 @@ const WRITES: [route: string, scene: (k: Kit) => Promise<Scene>, go: (k: Kit, s:
   ['/start/basic', until(0), (k, s) => s.me.req('/start/basic', k.basic())], ['/start/outside', until(0), (_, s) => s.me.req('/start/outside', { area: '関西' })],
   ['/start/profile', until(1), (_, s) => s.me.req('/start/profile', { nickname: 'まゆ', job: '看護師' })], ['/start/age', until(2), (_, s) => s.me.req('/start/age', { doc_type: 'パスポート', image: jpeg() })],
   ['/agree', async (k) => { const s = await ready(k); k.q('UPDATE users SET agreed_terms=0'); return s; }, (_, s) => s.me.req('/agree', { terms: String(TERMS), keep: '1', check: '1' })],
-  ['/me/edit', ready, (_, s) => s.me.req('/me/edit', { nickname: 'あたらしい', job: '看護師', about: '書きかえた', area: '千葉県' })], ['/me/photo', ready, (_, s) => s.me.req('/me/photo', { image: jpeg() })],
+  ['/me/edit', ready, (_, s) => s.me.req('/me/edit', { nickname: 'あたらしい', job: '看護師', about: '書きかえた', area: '千葉県' })], ['/me/mail', ready, (_, s) => s.me.req('/me/mail', { on: '0' })], ['/me/photo', ready, (_, s) => s.me.req('/me/photo', { image: jpeg() })],
   ['/me/leave', ready, (_, s) => s.me.req('/me/leave', {})], ['/logout', ready, (_, s) => s.me.req('/logout', {})], ['/search/again', ready, (_, s) => s.me.req('/search/again', {})],
   ['/u/:id/like', met, (_, s) => s.me.req(`/u/${s.other.id}/like`, {})], ['/u/:id/pass', met, (_, s) => s.me.req(`/u/${s.other.id}/pass`, {})], ['/u/:id/report', met, (_, s) => s.me.req(`/u/${s.other.id}/report`, { category: 'そのほか', block: '1' })],
   ['/report/:id', ready, (_, s) => s.me.req(`/report/${s.match}`, { category: 'そのほか', block: '1', talk: '1' })],
@@ -68,7 +68,7 @@ const WRITES: [route: string, scene: (k: Kit) => Promise<Scene>, go: (k: Kit, s:
   ['ログイン', ready, (_, s) => s.me.login()],
 ];
 /** その人の情報の行すべて */
-const rowsOf = (k: Kit, id: string, key: string) => [['users', 'id=?1'], ...['profiles', 'photos', 'age_checks', 'sessions'].map((t) => [t, 'user_id=?1']), ...['likes', 'passes'].map((t) => [t, 'from_id=?1 OR to_id=?1']), ['waitlist', 'person_key=?1']].flatMap(([t, w]) => k.q(`SELECT * FROM ${t} WHERE ${w}`, t === 'waitlist' ? key : id).map((r) => `${t} ${JSON.stringify(r)}`));
+const rowsOf = (k: Kit, id: string, key: string) => [['users', 'id=?1'], ...['profiles', 'photos', 'age_checks', 'sessions', 'news_queue'].map((t) => [t, 'user_id=?1']), ...['likes', 'passes'].map((t) => [t, 'from_id=?1 OR to_id=?1']), ['waitlist', 'person_key=?1']].flatMap(([t, w]) => k.q(`SELECT * FROM ${t} WHERE ${w}`, t === 'waitlist' ? key : id).map((r) => `${t} ${JSON.stringify(r)}`));
 
 test('J4 会員の操作のどの書き込みも、止めたあとに情報を書き戻さない。止める相手が、操作の相手のときも同じ', async () => {
   assert.deepEqual(new Set(WRITES.map(([r]) => r).filter((r) => r.startsWith('/'))), new Set(member.routes.filter((r) => r.method === 'POST').map((r) => r.path)));

@@ -3,6 +3,7 @@ import { all, beat, dropFiles, one, OPERATOR_SUBJECT, queueAge, queueMail, rateL
 import type { Deps } from './core/deps.ts';
 import { sendOpened, tellStuck } from './core/waitlist.ts';
 import { leave, purge, settle } from './week/match.ts';
+import { sendNews } from './week/news.ts';
 import { WARN_MS } from './week/rules.ts';
 
 /** 数分ごとに動かす。画面は期限の時刻で自分で消えるので、これが遅れても7日より長くは見えない */
@@ -56,6 +57,7 @@ export async function housekeeping(d: Deps): Promise<void> {
   ]));
   let left = 0;
   await step('mail', async () => { left = LIMITS.mailsPerRun - 1 - (await sendMails(d, LIMITS.mailsPerRun - 1)); }); // 1件は、下の失敗の知らせのために空けておく
+  await step('news', async () => { left -= await sendNews(d, left); });
   await step('open', () => sendOpened(d, Math.min(left, LIMITS.openMailsPerRun))); // 会員あてのお知らせが残した分だけを使う
   if (failed.length) {
     if (await rateLimit(d, 'tell:failed', 1, LIMITS.remindEveryHours * HOUR).catch(() => true)) await tellOperator(d, `定期の片付けの一部が失敗しました(${failed.join('、')})。記録を確かめてください。`);

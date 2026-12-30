@@ -12,6 +12,7 @@ import { dayLabel, isAdult, jstDay, normalizeEmail, pick, plain, text, timeLabel
 import { startOpened, stuckCount, stuckText, waiting } from '../core/waitlist.ts';
 import { addWord, badWord, NORMAL, readWords, removeWord, stopsNormal, wordsText } from '../core/words.ts';
 import { ban, banLeft, daysLeft, reportsOn, restore, stopFound, stopMinor, stoppedMember, stoppedMembers, suspendPerson, type Stopped } from '../week/match.ts';
+import { newsText } from '../week/news.ts';
 import { leftLabel } from '../week/rules.ts';
 import { Empty, Flash, Options, Page } from '../views/ui.tsx';
 import { requests } from './requests.tsx';
@@ -29,7 +30,7 @@ admin.get('/', async (c) => {
     (SELECT COUNT(*) FROM users WHERE status='active' AND age_status='approved' AND gender='f') AS f, (SELECT COUNT(*) FROM users WHERE status='active' AND age_status='approved' AND gender='m') AS m, (SELECT COUNT(*) FROM waitlist) AS wait`), stuck = await stuckCount(d);
   const rows = new Map<string, Record<string, number>>(); for (const r of await all<{ month: string; k: string; n: number }>(d, 'SELECT * FROM stats ORDER BY month DESC')) rows.set(r.month, { ...rows.get(r.month), [r.k]: r.n });
   const cron = await lastBeat(d), ran = cron.at === null ? 'まだ一度も終わっていません' : `最後に終わったのは${at(cron.at)}です`;
-  return c.html(<Adm title="はじめ" on="/admin"><Flash text={cron.stopped ? `定期の片付けが${LIMITS.cronStopMinutes}分以上、最後まで動いていません。${ran}。Cloudflareの画面で、記録と、今日使った量を確かめてください。` : null} bad /><Flash text={stuck ? stuckText(stuck) : null} bad /><Flash text={wordsText(await readWords(d))} bad /><Flash text={signupText(await signup(d))} bad /><div class="todo">{([['/admin/age', n!.age, '年齢確認', '72時間で画像が消えます'], ['/admin/photos', n!.photo, '写真', ''], ['/admin/reports', n!.report, '通報', '']] as const).map(([h, k, t, s]) => <a href={h} class={k ? 'has' : ''}><b>{k}</b><span>{t}<small>{s}</small></span></a>)}</div>
+  return c.html(<Adm title="はじめ" on="/admin"><Flash text={cron.stopped ? `定期の片付けが${LIMITS.cronStopMinutes}分以上、最後まで動いていません。${ran}。Cloudflareの画面で、記録と、今日使った量を確かめてください。` : null} bad /><Flash text={stuck ? stuckText(stuck) : null} bad /><Flash text={wordsText(await readWords(d))} bad /><Flash text={signupText(await signup(d))} bad /><Flash text={await newsText(d)} bad /><div class="todo">{([['/admin/age', n!.age, '年齢確認', '72時間で画像が消えます'], ['/admin/photos', n!.photo, '写真', ''], ['/admin/reports', n!.report, '通報', '']] as const).map(([h, k, t, s]) => <a href={h} class={k ? 'has' : ''}><b>{k}</b><span>{t}<small>{s}</small></span></a>)}</div>
     <p>年齢確認を終えた会員は、女性{n!.f}人、男性{n!.m}人です。首都圏の外で待っている人は{n!.wait}人です。</p>{cron.stopped ? null : <p class="note">定期の片付けは動いています。{ran}。</p>}
     <h2>マッチの行方</h2><p class="note">件数だけを、マッチした月ごとに数えています。だれのことかは記録していません。</p>
     <div class="scroll" role="region" aria-label="マッチの行方" tabindex={0}><table><thead><tr><th>月</th><th>マッチ</th><th>2人とも送信</th><th>「会った」</th><th>会った割合</th><th>7日で消えた</th><th>途中で終了</th></tr></thead><tbody>{[...rows].map(([m, r]) => <tr><td>{m}</td><td>{r.matched ?? 0}</td><td>{r.talked ?? 0}</td><td>{r.kept ?? 0}</td><td>{r.matched ? `${Math.round(((r.kept ?? 0) / r.matched) * 100)}%` : ''}</td><td>{r.expired ?? 0}</td><td>{r.ended ?? 0}</td></tr>)}</tbody></table></div></Adm>);

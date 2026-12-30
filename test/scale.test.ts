@@ -11,7 +11,7 @@ import { jpeg, kit } from './kit.ts';
 // 本物と同じ種類のデータベースに架空の会員を入れ、画面ごとに数える。人数を変えて測るときは SCALE=4 npm test
 const SCALE = Number(process.env.SCALE ?? 1), USERS = 5000 * SCALE, MATCHES = 20_000 * SCALE;
 /** 読んでよい行の数。運営の「はじめ」は会員を数えるので人数に比例し、ほかは会員の数によらない */
-const MAX = { search: 80, searchSeen: 1500, searchLiked: 800, likes: 50, likes100: 600, talks: 100, talksHeavy: 400, chat: 150, poll: 15, cron: 50, admin: USERS * 1.2, adminList: 150, pile: 2000, find: 300, signup: 60, leave: 200, opening: 50 + (USERS / 10) * 2.2 };
+const MAX = { search: 80, searchSeen: 1500, searchLiked: 800, likes: 50, likes100: 600, talks: 100, talksHeavy: 400, chat: 150, poll: 15, cron: 50, admin: USERS * 1.2, adminList: 150, pile: 2000, find: 300, signup: 60, leave: 200, news: 2000, opening: 50 + (USERS / 10) * 2.2 };
 type Row = Record<string, string | number | null>;
 const { convertV4MiniflareOptions, Miniflare } = createRequire(process.cwd() + '/package.json')('miniflare'), mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: 'export default {}', compatibilityDate: '2026-12-01', cf: false, d1Databases: ['DB', 'NEW'] }));
 let k: Awaited<ReturnType<typeof kit>>, heavy: InstanceType<typeof k.Person>, popular: typeof heavy, usual: typeof heavy, chat = '', used = { read: 0, written: 0 };
@@ -108,9 +108,13 @@ test('S9 登録1人、ログイン1回、マッチ1つの使用量と、デー�
   }), { written: 90, puts: 2, mails: 3 });
   under(await part('ログイン', 1, async () => { await a.login(); }), { written: 20, mails: 1 });
   let written = 0, mails = 0; const step = async (name: string, fn: () => Promise<void>) => { const r = await part(name, 1, fn); written += r.written; mails += r.mails; };
-  await step('マッチ', async () => { await a.req(`/u/${ids[1]}/like`, {}); await b.req(`/u/${ids[0]}/like`, {}); }); const id = await first('SELECT id AS v FROM matches'); await a.req(`/talk/${id}`, { body: '土曜はどうですか' });
-  x.tick(6 * DAY); await step('残り24時間', x.cron); x.tick(DAY); await step('7日', x.cron); x.tick(30 * DAY); await step('30日', x.cron); under({ written, mails }, { written: 80, mails: 2 });
+  await step('マッチ', async () => { await a.req(`/u/${ids[1]}/like`, {}); await b.req(`/u/${ids[0]}/like`, {}); }); const id = await first('SELECT id AS v FROM matches'); x.tick(HOUR); await step('マッチのお知らせ', x.cron); await a.req(`/talk/${id}`, { body: '土曜はどうですか' }); x.tick(HOUR); under(await part('メッセージのお知らせ', 1, x.cron), { written: 10, mails: 1 });
+  x.tick(6 * DAY - 2 * HOUR); await step('残り24時間', x.cron); x.tick(DAY); await step('7日', x.cron); x.tick(30 * DAY); await step('30日', x.cron); under({ written, mails }, { written: 80, mails: 3 });
   const bytes = (await (await mf.getD1Database('DB')).prepare('SELECT 1').all()).meta.size_after / USERS; t.diagnostic(`会員1人あたりの大きさ: ${Math.round(bytes)}バイト`); under({ bytes }, { bytes: 5000 });
+});
+test('S12 お知らせを待っている人が300人いて、今日の上限に届いていても、定期処理は、その人数の数倍の行だけを読む', async (t) => {
+  const now = k.clock.t, day = new Date(now).toISOString().slice(0, 10); await k.deps.db.batch([k.deps.db.prepare('DELETE FROM news_queue'), k.deps.db.prepare("INSERT INTO news_queue (user_id,kind,id,since,next_at,until) SELECT a_id, 'match', id, created_at, ?1, ?1+86400000 FROM matches WHERE ended_at IS NULL GROUP BY a_id LIMIT 300").bind(now), k.deps.db.prepare('INSERT OR REPLACE INTO rate_limits (k,n,expires_at) VALUES (?,?,?)').bind(`news:${day}`, LIMITS.newsMailsPerDay, now + DAY)]);
+  await within(t, 'お知らせが300人分たまっているときの定期処理', MAX.news, k.cron); assert.equal((await k.deps.db.prepare('SELECT COUNT(*) AS n FROM news_queue').first<{ n: number }>())!.n, 300); await k.deps.db.prepare('DELETE FROM news_queue').run();
 });
 test('S10 地域が開いた知らせを送っている間の定期処理は、待っている人の数の分だけを足して読む', async (t) => {
   const areas = OPEN_AREAS as string[], n = areas.length; areas.push(...REGIONS['関西']!); try { await k.adm('/admin/waitlist', { area: '関西' }); await within(t, '知らせている間の定期処理', MAX.opening, k.cron); } finally { areas.length = n; }
