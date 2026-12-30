@@ -6,6 +6,8 @@ export const dayLabel = (ms: number) => { const [, m, d] = jstDay(ms).split('-')
 export const timeLabel = (ms: number) => new Date(ms + 9 * HOUR).toISOString().slice(11, 16);
 export const ageOf = (birthYear: number, now: number) => Number(jstDay(now).slice(0, 4)) - birthYear;
 export const pick = <T extends string>(all: readonly T[], v: unknown): T | null => all.find((x) => x === v) ?? null;
+/** 送られてきた文。改行をそろえ、前後の空白を取り、長すぎる分は切る */
+export const text = (v: unknown, max: number) => String(v ?? '').replace(/\r\n?/g, '\n').trim().slice(0, max);
 export const normalizeEmail = (v: unknown): string | null => {
   const s = String(v ?? '').normalize('NFKC').trim().toLowerCase();
   return s.length <= 254 && /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]+$/.test(s) ? s : null;

@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
 import { sessionUser, stageOf } from '../core/auth.ts';
-import { ageOf, byScript, cameFrom, cleanJpeg, dayLabel, inside as insideOr, jstDay, pick, timeLabel } from '../core/util.ts';
+import { ageOf, byScript, cameFrom, cleanJpeg, dayLabel, inside as insideOr, jstDay, pick, text, timeLabel } from '../core/util.ts';
 import { closedAreas, DAY, DOC_TYPES, LIMITS, OPEN_AREAS, OUTSIDE, REPORT } from '../core/config.ts';
 import { randomId } from '../core/crypto.ts';
 import { all, dropFiles, dropped, kept, one, putFile, rateLimit, readFile, run, st, tellOperator, willDropOf } from '../core/db.ts';
@@ -15,7 +15,6 @@ import { Empty, Face, Flash, Head, Icon, LinkRow, Options, Page, PersonBody, Pro
 
 export const member = new Hono<AppEnv>();
 const go = (c: C, to: string) => c.redirect(to, 303);
-const text = (v: unknown, max: number) => String(v ?? '').replace(/\r\n?/g, '\n').trim().slice(0, max);
 const gone = (c: C, title = '見つかりません', body = '終わったか、表示できない相手です。') => c.html(<Page title={title}><Head title={title} back="/talk" /><main class="pad"><Empty title={title}><p>{body}</p><a class="btn line" href="/talk">チャットの一覧へ</a></Empty></main></Page>, 404);
 /** 登録のあとに規約が変わり、まだ同意し直していない人か。番号が読めないときも、同意していないものとして止める */
 const mustAgree = (u: User) => stageOf(u) !== 'basic' && !(u.agreed_terms >= TERMS);
