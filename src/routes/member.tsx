@@ -8,6 +8,7 @@ import { all, dropFiles, dropped, kept, one, putFile, rateLimit, readFile, run, 
 import type { AppEnv, C, Deps, User } from '../core/deps.ts';
 import { changesSince, TERMS } from '../core/terms.ts';
 import { checkMessage, checkProfile } from '../core/moderation.ts';
+import { words } from '../core/words.ts';
 import { CARD, FROM, keepApart, nextCard, visibleCard, VISIBLE, type Card } from '../core/people.ts';
 import { arrived, block, end, endedMatch, endedMatches, leave, like, markRead, matchFor, matchWith, messages, met, myMatches, report, send, unread, type Match, type Msg } from '../week/match.ts';
 import { KEEP_MS, leftLabel, leftPercent, leftShort, WARN_MS } from '../week/rules.ts';
@@ -111,7 +112,7 @@ const ProfileFields = ({ v }: { v: Partial<Profile> }) => <>
 async function saveProfile(c: C): Promise<{ error: string; v: Profile } | null> {
   const f = await c.req.parseBody(), v = { nickname: text(f.nickname, 10), job: text(f.job, 12), about: text(f.about, 200) };
   if (!v.nickname || !v.job) return { error: '入力していないところがあります。', v };
-  const error = checkProfile(`${v.nickname}\n${v.job}\n${v.about}`); if (error) return { error, v };
+  const error = checkProfile(`${v.nickname}\n${v.job}\n${v.about}`, await words(c.get('deps'))); if (error) return { error, v };
   await run(c.get('deps'), 'INSERT INTO profiles (user_id,nickname,job,about) VALUES (?1,?2,?3,?4) ON CONFLICT(user_id) DO UPDATE SET nickname=?2, job=?3, about=?4', c.get('user').id, v.nickname, v.job, v.about);
   return null;
 }
@@ -229,8 +230,9 @@ member.get('/talk/:id/new', async (c) => {
 member.post('/talk/:id', async (c) => {
   const d = c.get('deps'), u = c.get('user'), id = c.req.param('id'), f = await c.req.parseBody(), body = text(f.body, LIMITS.messageLength), to = `/talk/${id}`, js = byScript(c), sent = () => (js ? c.json({ to }) : go(c, to)); if (!body) return sent();
   const no = typeof f.no === 'string' && /^[\w-]{16,64}$/.test(f.no) ? f.no : null, stop = (error: string, status: 400 | 429) => (js ? c.json({ error }, status) : Room(c, { error, draft: body, no, status }));
-  const bad = checkMessage(body); if (bad) return stop(bad, 400);
-  if (!(await rateLimit(d, 'msg:' + u.id, 30, 60_000))) return (await arrived(d, u.id, id, body, no)) ? sent() : stop('続けて送りすぎています。1分ほど待って、もう一度送ってください。', 429);
+  const refuse = async (error: string, status: 400 | 429) => ((await arrived(d, u.id, id, body, no)) ? sent() : stop(error, status)); // もう届いているものの送り直しは、断らない
+  const bad = checkMessage(body, await words(d)); if (bad) return refuse(bad, 400);
+  if (!(await rateLimit(d, 'msg:' + u.id, 30, 60_000))) return refuse('続けて送りすぎています。1分ほど待って、もう一度送ってください。', 429);
   if (await send(d, u.id, id, body, no)) return sent();
   const title = 'このマッチは終わりました', note = 'メッセージは送られていません。'; return js ? c.json({ error: `${title}。${note}` }, 404) : gone(c, title, note);
 });

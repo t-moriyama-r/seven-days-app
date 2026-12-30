@@ -3,8 +3,9 @@ import { createRequire } from 'node:module';
 import { after, before, test, type TestContext } from 'node:test';
 import { statements } from '../scripts/migrations.mjs';
 import { startSession } from '../src/core/auth.ts';
-import { DAY, HOUR, OPEN_AREAS, REGIONS } from '../src/core/config.ts';
+import { DAY, HOUR, LIMITS, OPEN_AREAS, REGIONS } from '../src/core/config.ts';
 import { randomId } from '../src/core/crypto.ts';
+import { KINDS } from '../src/core/moderation.ts';
 import { jpeg, kit } from './kit.ts';
 // 会員が増えても重くならないことを、読む行の数で確かめる。Cloudflareのデータベースは、この数で料金と上限が決まる。
 // 本物と同じ種類のデータベースに架空の会員を入れ、画面ごとに数える。人数を変えて測るときは SCALE=4 npm test
@@ -50,6 +51,7 @@ before(async () => {
   for (let n = 0; n < USERS * 4; n++) { const [f, m] = n < 100 ? couple(360 + n) : n < 200 ? couple(n, 2) : couple(), up = n >= 100 && (n < 200 || n % 2 === 0); likes.push({ from_id: ids[up ? m : f]!, to_id: ids[up ? f : m]!, created_at: now - any(DAY) }); } // 100人にいいねを送った
   for (let n = 0; n < USERS / 5; n++) { const [f, m] = couple(); blocks.push({ from_key: key(f), to_key: key(m) }); }
   for (const [t, rows] of Object.entries({ matches, pairs, messages, likes, passes, blocks })) await put(t, rows);
+  await db.prepare('UPDATE word_list SET list=?').bind(JSON.stringify(Array.from({ length: LIMITS.words }, (_, i) => [`青い風船${i}`, KINDS[2], now]))).run(); // 運営が、止める言葉を上限まで足している
   chat = String(matches[0]!.id); [heavy, popular, usual] = await Promise.all([0, 2, 4].map(async (i) => { const p = new k.Person(`p${i}@example.test`); p.s.token = await startSession(k.deps, ids[i]!); return p; })) as [typeof heavy, typeof heavy, typeof heavy];
 });
 after(() => mf.dispose());

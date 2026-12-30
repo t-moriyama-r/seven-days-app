@@ -1,7 +1,7 @@
 export const HOUR = 3_600_000, DAY = 24 * HOUR;
 export const config = { serviceName: 'なのか', mailFromName: 'なのか' }; // 名前は仮。ここだけ直せば変わる
 export const LIMITS = {
-  likesPerDay: 10, messageLength: 1000, messagesPerPage: 50, evidenceMessages: 300, noteLength: 1000, auditDays: 365,
+  likesPerDay: 10, messageLength: 1000, messagesPerPage: 50, evidenceMessages: 300, noteLength: 1000, words: 200, wordLength: 30, auditDays: 365,
   codeMinutes: 10, sessionDays: 14, ageImageHours: 72, ageImageBytes: 600_000, photoBytes: 300_000,
   reportDays: 90, suspendedDays: 90, abandonedDays: 30, personKeyDays: 365, mailsPerRun: 20, mailHours: 24, cronStopMinutes: 30, fileMisses: 3,
   openMailsPerRun: 5, openMailsPerDay: 30, openMissesPerHour: 2, // 地域が開いた知らせに使う分。会員あてのお知らせと確認コードの分を残すため、少なくしておく。失敗した分は1日の数に入れず、1時間に試す数を別に決める
