@@ -1,6 +1,7 @@
 import { DAY, HOUR, LIMITS } from './core/config.ts';
 import { all, dropFiles, one, OPERATOR_SUBJECT, queueAge, queueMail, rateLimit, run, sealMail, sendMails, st, tellOperator, willDrop, STILL } from './core/db.ts';
 import type { Deps } from './core/deps.ts';
+import { sendOpened } from './core/waitlist.ts';
 import { leave, purge, settle } from './week/match.ts';
 import { WARN_MS } from './week/rules.ts';
 
@@ -48,7 +49,9 @@ export async function housekeeping(d: Deps): Promise<void> {
     st(d, 'DELETE FROM audit_log WHERE at<=?', now - LIMITS.auditDays * DAY),
     st(d, 'DELETE FROM mail_queue WHERE created_at<=?', now - LIMITS.mailHours * HOUR),
   ]));
-  await step('mail', () => sendMails(d, LIMITS.mailsPerRun - 1)); // 1件は、下の失敗の知らせのために空けておく
+  let left = 0;
+  await step('mail', async () => { left = LIMITS.mailsPerRun - 1 - (await sendMails(d, LIMITS.mailsPerRun - 1)); }); // 1件は、下の失敗の知らせのために空けておく
+  await step('open', () => sendOpened(d, Math.min(left, LIMITS.openMailsPerRun))); // 会員あてのお知らせが残した分だけを使う
   if (failed.length) {
     if (await rateLimit(d, 'tell:failed', 1, 12 * HOUR).catch(() => true)) await tellOperator(d, `定期の片付けの一部が失敗しました(${failed.join('、')})。記録を確かめてください。`);
     throw new Error('housekeeping failed: ' + failed.join(','));

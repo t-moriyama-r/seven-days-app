@@ -1,16 +1,17 @@
 import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
-import { AGE_REJECT } from '../core/config.ts';
+import { AGE_REJECT, isOpen, LIMITS } from '../core/config.ts';
 import { randomId } from '../core/crypto.ts';
 import { all, audit, dropFiles, one, queueAge, readFile, run, sendNow, st, willDrop, STILL } from '../core/db.ts';
 import type { AppEnv } from '../core/deps.ts';
 import { dayLabel, isAdult, pick, timeLabel, validDate } from '../core/util.ts';
+import { startOpened, waiting } from '../core/waitlist.ts';
 import { daysLeft, reportsOn, restore, stopMinor, stoppedMember, stoppedMembers, suspendPerson, type Stopped } from '../week/match.ts';
 import { Empty, Flash, Options, Page } from '../views/ui.tsx';
 
 export const admin = new Hono<AppEnv>();
 admin.use('*', async (c, next) => { const who = await c.get('deps').admin(c); if (!who) return c.notFound(); c.set('admin', who); return next(); });
-const Adm = ({ title, on, children }: { title: string; on: string; children?: Child }) => <Page title={title} wide cls="adm"><header class="admhead"><b>運営</b><nav>{[['/admin', 'はじめ'], ['/admin/age', '年齢確認'], ['/admin/photos', '写真'], ['/admin/reports', '通報'], ['/admin/members', '止めている会員'], ['/admin/log', '操作の記録']].map(([h, t]) => <a href={h} class={h === on ? 'on' : ''}>{t}</a>)}</nav></header><main class="pad"><h1>{title}</h1>{children}</main></Page>;
+const Adm = ({ title, on, children }: { title: string; on: string; children?: Child }) => <Page title={title} wide cls="adm"><header class="admhead"><b>運営</b><nav>{[['/admin', 'はじめ'], ['/admin/age', '年齢確認'], ['/admin/photos', '写真'], ['/admin/reports', '通報'], ['/admin/members', '止めている会員'], ['/admin/waitlist', '待っている人'], ['/admin/log', '操作の記録']].map(([h, t]) => <a href={h} class={h === on ? 'on' : ''}>{t}</a>)}</nav></header><main class="pad"><h1>{title}</h1>{children}</main></Page>;
 const at = (ms: number) => `${dayLabel(ms)} ${timeLabel(ms)}`;
 admin.get('/', async (c) => {
   const d = c.get('deps'), n = await one<{ age: number; photo: number; report: number; f: number; m: number; wait: number }>(d, `SELECT (SELECT COUNT(*) FROM age_checks WHERE status='pending') AS age, (SELECT COUNT(*) FROM photos WHERE status='pending') AS photo, (SELECT COUNT(*) FROM reports WHERE status='open') AS report,
@@ -99,12 +100,26 @@ admin.post('/members/:id', async (c) => {
   if (!why) return back(`/admin/members/${encodeURIComponent(id)}`, '理由を書いてください。');
   return (await restore(d, id, c.get('admin'), why)) ? c.redirect('/admin/members?ok=1', 303) : back('/admin/members', 'この会員の停止は解けません。ほかの人が先に処理したか、期限が過ぎています。');
 });
+// ---- 首都圏の外で待っている人。人数だけを出し、メールアドレスは出さない ----
+admin.get('/waitlist', async (c) => {
+  const list = await waiting(c.get('deps'));
+  return c.html(<Adm title="待っている人" on="/admin/waitlist"><Flash text={c.req.query('ok') ? '知らせ始めました。少しずつ送ります。' : null} /><Flash text={c.req.query('e')} bad />
+    <p class="note">地域のすべての県で登録できるようになったら、メールで知らせます。1日に{LIMITS.openMailsPerDay}人までを、数分ごとに少しずつ送ります。送れた人の情報は、ここから消えます。</p>
+    {list.length ? <ul class="plain">{list.map((w) => { const rest = w.n - w.sending; return <li><div><b>{w.area} {w.n}人</b><small>{[isOpen(w.area) ? '' : 'まだ登録できない県があります', w.sending ? `${w.sending}人に知らせている途中です` : '', w.stuck ? `${w.stuck}人は送れずに止まっています。メールの設定を直してから、もう一度始めてください` : ''].filter(Boolean).join('。')}</small></div>
+      {isOpen(w.area) && rest ? <form method="post" action="/admin/waitlist" data-confirm={`${w.area}の${rest}人に、登録できるようになったことをメールで知らせますか。始めると止められません。${w.stuck ? '止まっていた人には、まれに2回届くことがあります。' : ''}`}><input type="hidden" name="area" value={w.area} /><button class="btn line small">開いたことを知らせる</button></form> : null}</li>; })}</ul> : <Empty title="待っている人はいません" />}</Adm>);
+});
+admin.post('/waitlist', async (c) => {
+  const area = String((await c.req.parseBody()).area ?? ''), back = (e: string) => c.redirect('/admin/waitlist?e=' + encodeURIComponent(e), 303);
+  if (!isOpen(area)) return back('まだ登録できない県があるので、知らせられません。');
+  return (await startOpened(c.get('deps'), area, c.get('admin'))) ? c.redirect('/admin/waitlist?ok=1', 303) : back('これから知らせる人はいません。ほかの人が先に始めたかもしれません。');
+});
 const DID: Record<string, string> = {
   age_image: '書類の画像を開いた', age_approved: '年齢を確認した', age_rejected: '書類の送り直しを頼んだ', age_minor: '書類で18歳未満と分かり、止めて情報を消した', photo_ok: '写真を公開した', photo_no: '写真を公開しなかった',
   report_open: '通報を開いた', report_none: '通報を問題なしにした', report_done: '通報を確認済みにした', report_stop: '通報を受けて利用を止めた', report_minor: '通報で18歳未満と分かり、止めて情報を消した', member_restore: '停止を解いた',
+  area_open: '待っている人に、地域が開いたことを知らせ始めた',
 };
 admin.get('/log', async (c) => {
   const from = skip(c.req.query('p')), list = await all<{ actor: string; action: string; target: string | null; at: number; note: string | null }>(c.get('deps'), 'SELECT * FROM audit_log ORDER BY seq DESC LIMIT ? OFFSET ?', PAGE + 1, from);
   return c.html(<Adm title="操作の記録" on="/admin/log"><p class="note">新しい順に{PAGE}件ずつ出します。1年で消えます。番号は、対象を見分けるための先頭の6文字です。</p>
-    {list.length ? <ul class="plain">{list.slice(0, PAGE).map((r) => <li><div><b>{DID[r.action] ?? `そのほかの操作(${r.action})`}</b>{r.note ? <p>理由: {r.note}</p> : null}<small>{at(r.at)}、{r.actor.split('@')[0]}{r.target ? `、番号 ${r.target.slice(0, 6)}` : ''}</small></div></li>)}</ul> : <Empty title="記録はありません" />}<Pager path="/admin/log" from={from} more={list.length > PAGE} /></Adm>);
+    {list.length ? <ul class="plain">{list.slice(0, PAGE).map((r) => <li><div><b>{DID[r.action] ?? `そのほかの操作(${r.action})`}</b>{r.note ? <p>理由: {r.note}</p> : null}<small>{at(r.at)}、{r.actor.split('@')[0]}{r.target ? (r.action === 'area_open' ? `、${r.target}` : `、番号 ${r.target.slice(0, 6)}`) : ''}</small></div></li>)}</ul> : <Empty title="記録はありません" />}<Pager path="/admin/log" from={from} more={list.length > PAGE} /></Adm>);
 });
