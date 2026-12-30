@@ -1,6 +1,6 @@
 import { DAY, LIMITS } from '../core/config.ts';
 import { randomId } from '../core/crypto.ts';
-import { all, dropFiles, dropped, one, queueStop, rateLimit, run, sendStop, st, tellOperator, willDropOf } from '../core/db.ts';
+import { all, dropFiles, dropped, one, queueStop, rateLimit, run, sendOnce, sendStop, st, SUBJECT, tellOperator, willDropOf } from '../core/db.ts';
 import type { Deps, User } from '../core/deps.ts';
 import { FROM, keepApart, type Card } from '../core/people.ts';
 import { stopText, type Notice } from '../core/stop.ts';
@@ -94,48 +94,56 @@ export const block = (d: Deps, me: string, other: string) => d.db.batch([
   st(d, 'DELETE FROM likes WHERE (from_id=?1 AND to_id=?2) OR (from_id=?2 AND to_id=?1)', me, other),
   ...endWhere(d, 'blocked', 'm.a_id=MIN(?2,?3) AND m.b_id=MAX(?2,?3)', me, other),
 ]);
-/** 退会。本人の情報はすぐ消し、行は通報に備えて30日だけ残す(中身は照合用の値だけ) */
+/** 本人の情報をすぐ消す文。行は通報に備えて30日だけ残す(中身は照合用の値だけ) */
+const leaving = (d: Deps, id: string, key: string, waitlistToo: boolean) => [
+  ...endWhere(d, 'left', '(m.a_id=?2 OR m.b_id=?2)', id),
+  ...keepApart(d, key, d.now() + LIMITS.personKeyDays * DAY),
+  ...['profiles', 'photos', 'age_checks', 'sessions', 'mail_queue'].map((t) => st(d, `DELETE FROM ${t} WHERE user_id=?`, id)),
+  st(d, 'DELETE FROM likes WHERE from_id=?1 OR to_id=?1', id), st(d, 'DELETE FROM passes WHERE from_id=?1 OR to_id=?1', id),
+  ...(waitlistToo ? ['login_codes', 'waitlist'] : ['login_codes']).map((t) => st(d, `DELETE FROM ${t} WHERE email_hash=(SELECT email_hash FROM users WHERE id=?)`, id)),
+  st(d, "UPDATE users SET status='left', left_at=?2, email_hash=NULL, email_enc=NULL, gender=NULL, birth_year=NULL, area=NULL, age_status='none' WHERE id=?1", id, d.now()),
+];
+/** 退会 */
 export async function leave(d: Deps, id: string, waitlistToo = true): Promise<void> {
-  const now = d.now(), who = await one<{ person_key: string }>(d, 'SELECT person_key FROM users WHERE id=?', id); if (!who) return;
-  const r = await d.db.batch([
-    willDropOf(d, id),
-    ...endWhere(d, 'left', '(m.a_id=?2 OR m.b_id=?2)', id),
-    ...keepApart(d, who.person_key, now + LIMITS.personKeyDays * DAY),
-    ...['profiles', 'photos', 'age_checks', 'sessions', 'mail_queue'].map((t) => st(d, `DELETE FROM ${t} WHERE user_id=?`, id)),
-    st(d, 'DELETE FROM likes WHERE from_id=?1 OR to_id=?1', id), st(d, 'DELETE FROM passes WHERE from_id=?1 OR to_id=?1', id),
-    ...(waitlistToo ? ['login_codes', 'waitlist'] : ['login_codes']).map((t) => st(d, `DELETE FROM ${t} WHERE email_hash=(SELECT email_hash FROM users WHERE id=?)`, id)),
-    st(d, "UPDATE users SET status='left', left_at=?2, email_hash=NULL, email_enc=NULL, gender=NULL, birth_year=NULL, area=NULL, age_status='none' WHERE id=?1", id, now),
-  ]);
-  await dropFiles(d, dropped(r[0]));
+  const who = await one<{ person_key: string }>(d, 'SELECT person_key FROM users WHERE id=?', id); if (!who) return;
+  await dropFiles(d, dropped((await d.db.batch([willDropOf(d, id), ...leaving(d, id, who.person_key, waitlistToo)]))[0]));
 }
-/** 運営が止める。退会と登録し直しで逃げられないよう、同じアドレスのいまの登録もすべて止める。
- *  登録し直しを断る印を先に書いてから、使用中の登録を探す。同時に停止が解かれても、解いたあとの登録を見つけて止めるので、印だけが残ることはない。
- *  tell は、本人に知らせる理由と、止めた運営の人 */
-export async function suspendPerson(d: Deps, key: string, tell?: Notice): Promise<void> {
-  await run(d, 'INSERT OR REPLACE INTO banned (person_key,until) VALUES (?,?)', key, d.now() + LIMITS.personKeyDays * DAY);
-  for (const u of await all<{ id: string }>(d, "SELECT id FROM users WHERE person_key=? AND status='active'", key)) { await suspend(d, u.id, tell); if (tell?.why) await sendStop(d, u.id); }
-}
-/** 18歳未満と分かった人。止めたうえで、情報もすぐに消す。宛先も消えるので、停止のお知らせを先に送る。送れなくても、消すのは待たない */
-export async function removeMinor(d: Deps, key: string, tell?: Notice): Promise<void> {
-  await suspendPerson(d, key, tell);
-  for (const u of await all<{ id: string }>(d, "SELECT id FROM users WHERE person_key=? AND status<>'left'", key)) { await sendStop(d, u.id); await leave(d, u.id); }
-}
-export async function suspend(d: Deps, id: string, tell?: Notice): Promise<void> {
-  const active = "EXISTS (SELECT 1 FROM users WHERE id=?1 AND status='active')";
-  await d.db.batch([
+/** 登録し直しを断る印。free なら、いま使っている登録がないときだけ書く。返す値は、書けたか */
+export const ban = async (d: Deps, key: string, free = false) => (await run(d, `INSERT OR REPLACE INTO banned (person_key,until) SELECT ?1,?2 ${free ? "WHERE NOT EXISTS (SELECT 1 FROM users WHERE person_key=?1 AND status='active')" : ''}`, key, d.now() + LIMITS.personKeyDays * DAY)) > 0;
+const ACTIVE = "EXISTS (SELECT 1 FROM users WHERE id=?1 AND status='active')", UNSENT = `SELECT id FROM mail_queue WHERE user_id=?1 AND kind='stop' AND NOT ${ACTIVE}`;
+/** 止める文。1つ目は、本人に知らせたかの記録で、使っていた人だけに書く。over なら、先に止めた人のお知らせがまだ送れていないときも、それを消して書く。queue は、記録と同じまとまりで控えるお知らせ */
+const stopping = (d: Deps, id: string, tell: Notice | undefined, over: boolean, queue: D1PreparedStatement[] = []) => {
+  const due = over ? `(${ACTIVE} OR EXISTS (${UNSENT}))` : ACTIVE;
+  return [
+    ...(tell ? [st(d, `INSERT INTO audit_log (actor,action,target,at,note) SELECT ?2,?3,?1,?4,?5 WHERE ${due}`, id, tell.by, tell.why ? 'stop_told' : 'stop_quiet', d.now(), tell.why)] : []),
+    st(d, `DELETE FROM mail_queue WHERE user_id=?1 AND ${due}`, id), ...queue,
     ...endWhere(d, 'suspended', '(m.a_id=?2 OR m.b_id=?2)', id),
-    st(d, 'DELETE FROM sessions WHERE user_id=?', id), st(d, `DELETE FROM mail_queue WHERE user_id=?1 AND ${active}`, id), st(d, 'DELETE FROM likes WHERE from_id=?1 OR to_id=?1', id),
-    ...(tell ? [st(d, `INSERT INTO audit_log (actor,action,target,at,note) SELECT ?2,?3,?1,?4,?5 WHERE ${active}`, id, tell.by, tell.why ? 'stop_told' : 'stop_quiet', d.now(), tell.why)] : []), ...(tell?.why ? [await queueStop(d, id, stopText(tell.why))] : []),
+    st(d, 'DELETE FROM sessions WHERE user_id=?', id), st(d, 'DELETE FROM likes WHERE from_id=?1 OR to_id=?1', id),
     st(d, "UPDATE users SET status='suspended', suspended_at=?2 WHERE id=?1 AND status='active'", id, d.now()),
     st(d, 'INSERT OR REPLACE INTO banned (person_key,until) SELECT person_key,?2 FROM users WHERE id=?1', id, d.now() + LIMITS.personKeyDays * DAY),
-  ]);
+  ];
+};
+export const suspend = async (d: Deps, id: string, tell?: Notice) => d.db.batch(stopping(d, id, tell, !!tell && !tell.why, tell?.why ? [await queueStop(d, id, stopText(tell.why))] : []));
+/** 運営が止める。退会と登録し直しで逃げられないよう、同じアドレスのいまの登録もすべて止める。
+ *  登録し直しを断る印を先に書いてから、使用中の登録を探す。同時に停止が解かれても、解いたあとの登録を見つけて止めるので、印だけが残ることはない。
+ *  tell は、本人に知らせる理由と、止めた運営の人。知らせないときは、もう止まっている人も見て、まだ送れていないお知らせを消す */
+export async function suspendPerson(d: Deps, key: string, tell?: Notice): Promise<void> {
+  await ban(d, key);
+  for (const u of await all<{ id: string }>(d, `SELECT id FROM users WHERE person_key=? AND ${tell && !tell.why ? "status<>'left'" : "status='active'"}`, key)) { await suspend(d, u.id, tell); if (tell?.why) await sendStop(d, u.id); }
 }
-/** 18歳未満と分かった人を止める。先に印を付けるので、途中で失敗しても、同時に操作されても、停止は解けない。
- *  paper は、書類で分かったときの会員。印がまだないときだけ、印と同じまとまりで記録するので、同時に押しても、途中で本人が退会しても1件残る */
+/** 18歳未満と分かった人を止めて、情報をすぐに消す。止める、18歳未満の印、記録、消すのを1つのまとまりで行うので、途中で落ちても、情報だけが残ることはない。
+ *  宛先も消えるので、先に読んでおき、消したあとで1回だけ知らせる。先に止めた人のお知らせがまだ送れていなければ、その番号で送る。送った直後に落ちていても、メール会社の側で1回になる。
+ *  paper は、書類で分かったときの会員。印がまだないときだけ記録するので、同時に押しても、途中で本人が退会しても1件残る */
 export async function stopMinor(d: Deps, key: string, tell?: Notice, paper: string | null = null): Promise<void> {
-  const mark = st(d, 'UPDATE users SET minor_at=? WHERE person_key=?', d.now(), key);
-  await (paper && tell ? d.db.batch([st(d, "INSERT INTO audit_log (actor,action,target,at) SELECT ?2,'age_minor',id,?3 FROM users WHERE id=?1 AND minor_at IS NULL", paper, tell.by, d.now()), mark]) : mark.run());
-  await removeMinor(d, key, tell);
+  await ban(d, key);
+  const mark = [...(paper && tell ? [st(d, "INSERT INTO audit_log (actor,action,target,at) SELECT ?2,'age_minor',id,?3 FROM users WHERE id=?1 AND minor_at IS NULL", paper, tell.by, d.now())] : []), st(d, 'UPDATE users SET minor_at=? WHERE person_key=?', d.now(), key)];
+  for (const u of await all<{ id: string; email_enc: string }>(d, "SELECT id,email_enc FROM users WHERE person_key=? AND status<>'left'", key)) {
+    const to = tell?.why ? await d.keys.open('email:' + u.id, u.email_enc).catch(() => null) : null;
+    const [files, unsent, told] = await d.db.batch([willDropOf(d, u.id), st(d, UNSENT, u.id), ...stopping(d, u.id, tell, true), ...mark, ...leaving(d, u.id, key, true)]);
+    await dropFiles(d, dropped(files));
+    if (to && told!.meta.changes) await sendOnce(d, { id: (unsent!.results[0] as { id: string } | undefined)?.id ?? randomId(), to, subject: SUBJECT, text: stopText(tell!.why!) });
+  }
+  await d.db.batch(mark); // 先に本人が退会していたとき
 }
 
 // ---- 停止を解く ----

@@ -6,7 +6,7 @@ import { all, audit, dropFiles, one, queueAge, readFile, run, sendNow, st, willD
 import type { AppEnv } from '../core/deps.ts';
 import { STOP_MINOR, STOP_QUIET, STOP_REASONS } from '../core/stop.ts';
 import { dayLabel, isAdult, pick, timeLabel, validDate } from '../core/util.ts';
-import { daysLeft, reportsOn, restore, stopMinor, stoppedMember, stoppedMembers, suspendPerson, type Stopped } from '../week/match.ts';
+import { ban, daysLeft, reportsOn, restore, stopMinor, stoppedMember, stoppedMembers, suspendPerson, type Stopped } from '../week/match.ts';
 import { Empty, Flash, Options, Page } from '../views/ui.tsx';
 
 export const admin = new Hono<AppEnv>();
@@ -27,7 +27,7 @@ admin.get('/age', async (c) => {
   return c.html(<Adm title="年齢確認" on="/admin/age"><Flash text={c.req.query('e')} bad />{list.length ? list.map((a) => <article class="case"><img src={`/admin/age/${a.id}/image`} alt="送られた書類の画像" /><div><p>{a.doc_type}、{at(a.submitted_at)}に受付</p><p>申告した生まれた年: {a.birth_year}年</p>
     <form class="form" method="post" action={`/admin/age/${a.id}`}><label>書類の生年月日<input type="date" name="birth" required /></label><button class="btn" name="do" value="ok">確認できた</button></form>
     <form class="form" method="post" action={`/admin/age/${a.id}`}><Options name="reason" all={AGE_REJECT} empty="理由を選ぶ" /><button class="btn line" name="do" value="no">送り直してもらう</button></form>
-    <form method="post" action={`/admin/age/${a.id}`} data-confirm="書類で18歳未満と確かめましたか。利用を止め、本人にメールで知らせてから、メールアドレスなどの情報を消します。元に戻せません。"><input type="hidden" name="do" value="minor" /><button class="btn line wide">18歳未満なので、止めて情報を消す</button></form></div></article>) : <Empty title="待っている人はいません" />}</Adm>);
+    <form method="post" action={`/admin/age/${a.id}`} data-confirm="書類で18歳未満と確かめましたか。利用を止め、メールアドレスなどの情報を消して、本人にメールで1回だけ知らせます。元に戻せません。"><input type="hidden" name="do" value="minor" /><button class="btn line wide">18歳未満なので、止めて情報を消す</button></form></div></article>) : <Empty title="待っている人はいません" />}</Adm>);
 });
 admin.get('/age/:id/image', async (c) => { const d = c.get('deps'), a = await one<{ file_key: string }>(d, "SELECT file_key FROM age_checks WHERE id=? AND status='pending'", c.req.param('id')), b = a && (await readFile(d, a.file_key)); if (!b) return c.notFound(); await audit(d, c.get('admin'), 'age_image', c.req.param('id')); return c.body(b, 200, { 'Content-Type': 'image/jpeg' }); });
 admin.post('/age/:id', async (c) => {
@@ -65,18 +65,20 @@ admin.get('/reports', async (c) => { const list = await all<Rep>(c.get('deps'), 
 admin.get('/reports/:id', async (c) => {
   const d = c.get('deps'), r = await one<Rep>(d, `${REP} WHERE r.id=?`, c.req.param('id')); if (!r) return c.notFound(); await audit(d, c.get('admin'), 'report_open', r.id);
   const talk = r.evidence_enc ? (JSON.parse(await d.keys.open('evidence:' + r.id, r.evidence_enc)) as { by: string; at: number; text: string }[]) : null;
+  const tells = r.active || !!(await one(d, "SELECT 1 FROM mail_queue q JOIN users u ON u.id=q.user_id WHERE u.person_key=? AND u.status='suspended' AND q.kind='stop'", r.target_key)); // 先に止めた人のお知らせが、まだ送れていないときも聞く
   return c.html(<Adm title={`${r.target_name}さんへの通報`} on="/admin/reports"><Flash text={c.req.query('e')} bad /><p>{r.category}、{at(r.created_at)}</p>{r.detail_enc ? <p class="box">{await d.keys.open('report:' + r.id, r.detail_enc)}</p> : null}
     <h2>添えられた会話</h2>{talk ? <ul class="evidence">{talk.map((m) => <li class={m.by === '相手' ? 'target' : ''}><small>{m.by} {at(m.at)}</small><p>{m.text}</p></li>)}</ul> : <p class="note">会話は添えられていません。</p>}
     {r.status === 'open' ? <form class="actions" method="post" action={`/admin/reports/${r.id}`}>{halted(r) ? <><span class="note">この会員はもう止まっています。</span><button class="btn line" name="do" value="done">確認済みにする</button></> : <button class="btn line" name="do" value="none">問題なし</button>}</form> : <p>処理済み: {r.action}</p>}
     {r.status === 'open' && !halted(r) ? <form class="form" method="post" action={`/admin/reports/${r.id}`}>{r.active ? <><label for="why">本人に知らせる理由</label><Options name="why" all={[...STOP_REASONS, STOP_QUIET]} /><p class="note">選んだ理由だけをメールで知らせます。通報があったことは書きません。だれが通報したか分かりそうなときや、仕返しのおそれがあるときは、「本人に知らせない」を選んでください。</p></> : null}<button class="btn danger" name="do" value="stop">{r.active ? 'この会員を止める' : '退会した相手が登録し直せないようにする'}</button></form> : null}
-    {r.status === 'open' ? <><h2>18歳未満と分かったとき</h2><form class="form" method="post" action={`/admin/reports/${r.id}`} data-confirm={`${r.target_name}さんを18歳未満として止め、メールアドレスやプロフィールを消しますか。元に戻せません。`}><input type="hidden" name="do" value="minor" />{r.active ? <><p class="note">18歳未満のため止めたことを、メールで本人に知らせてから、情報を消します。</p><label class="agree"><input type="checkbox" name="quiet" value="1" /><span>{STOP_QUIET}</span></label></> : null}<button class="btn line">18歳未満なので、止めて情報を消す</button></form></> : null}</Adm>);
+    {r.status === 'open' ? <><h2>18歳未満と分かったとき</h2><form class="form" method="post" action={`/admin/reports/${r.id}`} data-confirm={`${r.target_name}さんを18歳未満として止め、メールアドレスやプロフィールを消しますか。元に戻せません。`}><input type="hidden" name="do" value="minor" />{tells ? <><p class="note">情報を消したあと、18歳未満のため止めたことを、本人にメールで1回だけ知らせます。</p><label class="agree"><input type="checkbox" name="quiet" value="1" /><span>{STOP_QUIET}</span></label></> : null}<button class="btn line">18歳未満なので、止めて情報を消す</button></form></> : null}</Adm>);
 });
 admin.post('/reports/:id', async (c) => {
   const d = c.get('deps'), f = await c.req.parseBody(), r = await one<Rep>(d, `${REP} WHERE r.id=? AND r.status='open'`, c.req.param('id')); if (!r) return c.redirect('/admin/reports', 303);
   const act = ({ none: '問題なし', done: 'すでに止めていた', stop: '利用を止めた', minor: '18歳未満のため止めた' } as Record<string, string>)[String(f.do)]; if (!act) return c.redirect(`/admin/reports/${r.id}`, 303);
   const why = f.do === 'minor' ? (f.quiet ? STOP_QUIET : STOP_MINOR) : pick([...STOP_REASONS, STOP_QUIET], f.why), tell = { by: c.get('admin'), why: why === STOP_QUIET ? null : why };
-  if (f.do === 'stop' && r.active && !why) return c.redirect(`/admin/reports/${r.id}?e=${encodeURIComponent('本人に知らせる理由を選んでください。')}`, 303);
-  if (f.do === 'stop') await suspendPerson(d, r.target_key, tell); if (f.do === 'minor') await stopMinor(d, r.target_key, tell);
+  // 画面を開いたあとで登録し直していたら、理由を選んでもらう。使っている登録がなければ、断る印だけを書く
+  if (f.do === 'stop' && !why && (r.active || !(await ban(d, r.target_key, true)))) return c.redirect(`/admin/reports/${r.id}?e=${encodeURIComponent('本人に知らせる理由を選んでください。')}`, 303);
+  if (f.do === 'stop' && why) await suspendPerson(d, r.target_key, tell); if (f.do === 'minor') await stopMinor(d, r.target_key, tell);
   // 閉じるのと同じまとまりで記録するので、同時に押しても1件になる。止めたことは、ほかの人が先に「問題なし」などで閉じていても残す。18歳未満で止めたことは、いつも残す
   const due = "id=?1 AND (status='open' OR (?4='report_minor' AND action<>?2) OR (?4='report_stop' AND action IN ('問題なし','すでに止めていた')))", p = [r.id, act, d.now(), 'report_' + f.do] as const;
   await d.db.batch([st(d, `INSERT INTO audit_log (actor,action,target,at) SELECT ?5,?4,id,?3 FROM reports WHERE ${due}`, ...p, c.get('admin')), st(d, `UPDATE reports SET status='closed', action=?2, closed_at=?3 WHERE ${due}`, ...p)]);

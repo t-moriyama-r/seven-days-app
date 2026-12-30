@@ -32,9 +32,9 @@ test('K4 18歳未満として止めた人は、一覧に出ず、直接送って
   await y.login(); await y.req('/start/basic', k.basic({ birth_year: '2009' })); await y.req('/start/profile', { nickname: 'ゆう', job: '会社員' }); await y.req('/start/age', { doc_type: '在留カード', image: jpeg() }); await k.approve(y, '2009-12-01');
   for (const p of [b, y]) { assert.equal(user(k, p.id).status, 'left'); assert.equal(k.q('SELECT * FROM profiles WHERE user_id=?', p.id).length, 0); assert.equal((await k.adm(`/admin/members/${p.id}`)).status, 404); assert.match(message(await lift(k, p.id)), /解けません/); assert.match((await p.login()).text, /利用できません/); }
   assert.equal(banned(), 2); assert.match((await k.adm('/admin/members')).text, /止めている会員はいません/);
-  // 先に止めた人が、あとで18歳未満と分かり、情報を消す途中で失敗したとき
-  const k2 = await kit(), s = await stopped(k2), real = k2.deps.db.batch.bind(k2.deps.db); (k2.deps.db as any).batch = () => { throw new Error('こわれた'); }; await assert.rejects(stopMinor(k2.deps, user(k2, s.b.id).person_key)); (k2.deps.db as any).batch = real;
-  assert.equal(user(k2, s.b.id).status, 'suspended'); assert.doesNotMatch((await k2.adm('/admin/members')).text, /けんた/); assert.equal((await k2.adm(`/admin/members/${s.b.id}`)).status, 404); assert.match(message(await lift(k2, s.b.id)), /解けません/); assert.match((await s.b.login()).text, /利用できません/);
+  // 先に止めた人が、あとで18歳未満と分かり、情報を消すのに失敗したとき。半端な状態にはならず、もう一度押すと終わる
+  const k2 = await kit(), s = await stopped(k2), key = user(k2, s.b.id).person_key, before = user(k2, s.b.id), real = k2.deps.db.batch.bind(k2.deps.db); (k2.deps.db as any).batch = () => { throw new Error('こわれた'); }; await assert.rejects(stopMinor(k2.deps, key)); (k2.deps.db as any).batch = real; assert.deepEqual(user(k2, s.b.id), before);
+  await stopMinor(k2.deps, key); assert.equal(user(k2, s.b.id).email_enc, null); assert.doesNotMatch((await k2.adm('/admin/members')).text, /けんた/); assert.equal((await k2.adm(`/admin/members/${s.b.id}`)).status, 404); assert.match(message(await lift(k2, s.b.id)), /解けません/); assert.match((await s.b.login()).text, /利用できません/);
 });
 test('K5 90日の直前までは解ける。ちょうど90日からは、片付けの前でも解けない。解いたあとは、登録の途中でも30日残る', async () => {
   const k = await kit(), { b, id } = await stopped(k), t0 = user(k, b.id).suspended_at; k.clock.t = t0 + 90 * k.DAY; assert.equal((await k.adm(`/admin/members/${b.id}`)).status, 404); assert.match(message(await lift(k, b.id)), /解けません/);

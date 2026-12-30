@@ -1,6 +1,6 @@
 import { HOUR, LIMITS } from './config.ts';
 import { randomId, type Bytes } from './crypto.ts';
-import { MailRefused, type Deps } from './deps.ts';
+import { MailRefused, type Deps, type Mail } from './deps.ts';
 type P = (string | number | null)[];
 export const st = (d: Deps, sql: string, ...p: P) => d.db.prepare(sql).bind(...p);
 export const one = <T>(d: Deps, sql: string, ...p: P) => st(d, sql, ...p).first<T>();
@@ -70,20 +70,22 @@ async function sendOne(d: Deps, m: Queued): Promise<boolean> {
     return true;
   } catch (e) { const refused = e instanceof MailRefused; console.error(refused ? 'mail refused' : 'mail failed'); return refused; }
 }
+export const SUBJECT = 'お知らせがあります';
 /** 停止のお知らせを控える文。まだ使っている人だけに控えるので、同時に止めても1通になる。止める前に、同じまとまりで書く */
-export const queueStop = (d: Deps, userId: string, text: string) => queueMail(d, userId, 'お知らせがあります', text, undefined, 'stop', "EXISTS (SELECT 1 FROM users WHERE id=?2 AND status='active')");
+export const queueStop = (d: Deps, userId: string, text: string) => queueMail(d, userId, SUBJECT, text, undefined, 'stop', "EXISTS (SELECT 1 FROM users WHERE id=?2 AND status='active')");
 /** 控えた停止のお知らせを、すぐに送ってみる */
 export const sendStop = async (d: Deps, userId: string) => { for (const m of await all<{ id: string }>(d, "SELECT id FROM mail_queue WHERE user_id=? AND kind='stop'", userId)) await sendNow(d, m.id); };
 /** 控えた1件を、すぐに送ってみる。だめでも控えが残るので、定期処理がまた試す */
 export async function sendNow(d: Deps, id: string): Promise<void> { try { await sendMails(d, 1, id); } catch { console.error('mail failed'); } }
+/** 控えずに、1回だけ送ってみる */
+export async function sendOnce(d: Deps, m: Mail): Promise<void> { try { await d.mailer.send(m); } catch { console.error('mail failed'); } }
 export const OPERATOR_SUBJECT = '運営へのお知らせ';
 /** 運営への知らせ。中身は書かず、画面で確かめてもらう。表がこわれていても知らせられるように、控えられなければそのまま送る */
 export async function tellOperator(d: Deps, text: string): Promise<void> {
   if (!d.operator) return; const id = randomId();
   try { await (await queueMail(d, null, OPERATOR_SUBJECT, text, id)).run(); } catch {
     console.error('mail queue failed');
-    try { await d.mailer.send({ to: d.operator, subject: OPERATOR_SUBJECT, text }); } catch { console.error('mail failed'); }
-    return;
+    return sendOnce(d, { to: d.operator, subject: OPERATOR_SUBJECT, text });
   }
   await sendNow(d, id);
 }
