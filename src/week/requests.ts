@@ -1,21 +1,28 @@
 import { b64 } from '../core/crypto.ts';
 import { all, one, readFile, st } from '../core/db.ts';
 import type { Deps } from '../core/deps.ts';
+import { STOP_MINOR } from '../core/stop.ts';
+import { normalizeEmail } from '../core/util.ts';
 import { leave } from './match.ts';
 import { alive } from './rules.ts';
 // 会員から、自分の情報を見たい、消したいと頼まれたときの部品。メールアドレスの完全一致だけで探す
 
 /** 見つかった人。画面には暗号化した札として渡し、アドレスも照合用の値も出さない。stopped は止めた時刻、wait は待ち始めた時刻で、なければ null */
 export interface Asked { hash: string; key: string; id: string | null; stopped: number | null; wait: number | null; at: number }
-export interface Found { asked: Asked; status: 'active' | 'suspended' | 'left' | null; barred: number | null; reports: number; open: number; unsent: number }
+/** apart は、二度と出さないための値があるか。hushed は、18歳未満として止めて、そのことを本人に知らせていないか */
+interface Seen { status: 'active' | 'suspended' | 'left' | null; name: string | null; barred: number | null; reports: number; open: number; unsent: number; apart: number; hushed: number }
+export interface Found extends Seen { asked: Asked }
 /** 札を使える長さ */
 export const TICKET_MINUTES = 10;
 const look = async (d: Deps, hash: string, key: string): Promise<Found> => {
-  const r = (await one<{ id: string | null; status: Found['status']; suspended_at: number | null; wait: number | null; barred: number | null; reports: number; open: number; unsent: number }>(d, `WITH u AS (SELECT id, status, suspended_at FROM users WHERE person_key=?2 ORDER BY status='left', left_at DESC LIMIT 1)
-    SELECT u.id, u.status, u.suspended_at, (SELECT created_at FROM waitlist WHERE email_hash=?1) AS wait, (SELECT until FROM banned WHERE person_key=?2 AND until>?3) AS barred,
-      (SELECT COUNT(*) FROM reports WHERE target_key=?2) AS reports, (SELECT COUNT(*) FROM reports WHERE target_key=?2 AND status='open') AS open, (SELECT COUNT(*) FROM mail_queue q WHERE q.user_id=u.id AND q.kind='stop') AS unsent
-    FROM (SELECT 1) LEFT JOIN u`, hash, key, d.now()))!;
-  return { asked: { hash, key, id: r.id, stopped: r.status === 'suspended' ? r.suspended_at : null, wait: r.wait, at: d.now() }, status: r.status, barred: r.barred, reports: r.reports, open: r.open, unsent: r.unsent };
+  // 止めた記録は、情報を消したのと同じまとまりで書かれる。その時刻のあとだけを読む
+  const { id, suspended_at, wait, ...seen } = (await one<Seen & { id: string | null; suspended_at: number | null; wait: number | null }>(d, `WITH u AS (SELECT id, status, suspended_at, minor_at, left_at FROM users WHERE person_key=?2 ORDER BY status='left', left_at DESC LIMIT 1)
+    SELECT u.id, u.status, u.suspended_at, (SELECT nickname FROM profiles WHERE user_id=u.id) AS name, (SELECT created_at FROM waitlist WHERE email_hash=?1) AS wait, (SELECT until FROM banned WHERE person_key=?2 AND until>?3) AS barred,
+      (SELECT COUNT(*) FROM reports WHERE target_key=?2) AS reports, (SELECT COUNT(*) FROM reports WHERE target_key=?2 AND status='open') AS open, (SELECT COUNT(*) FROM mail_queue q WHERE q.user_id=u.id AND q.kind='stop') AS unsent,
+      EXISTS (SELECT 1 FROM pairs WHERE a_key=?2 OR b_key=?2) OR EXISTS (SELECT 1 FROM blocks WHERE from_key=?2 OR to_key=?2) AS apart,
+      u.minor_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM audit_log WHERE at>=u.left_at-60000 AND target=u.id AND action='stop_told' AND note=?4) AS hushed
+    FROM (SELECT 1) LEFT JOIN u`, hash, key, d.now(), STOP_MINOR))!;
+  return { asked: { hash, key, id, stopped: seen.status === 'suspended' ? suspended_at : null, wait, at: d.now() }, ...seen };
 };
 export const find = async (d: Deps, email: string) => look(d, await d.keys.hash('email', email), await d.keys.hash('person', email));
 export const seal = (d: Deps, a: Asked) => d.keys.seal('asked', JSON.stringify(a));
@@ -24,6 +31,9 @@ export async function reopen(d: Deps, ticket: unknown): Promise<Found | null> {
   const a = await d.keys.open('asked', String(ticket ?? '')).then((x) => JSON.parse(x) as Asked, () => null); if (!a || a.at <= d.now() - TICKET_MINUTES * 60_000) return null;
   const f = await look(d, a.hash, a.key), n = f.asked; return n.id === a.id && n.stopped === a.stopped && n.wait === a.wait ? f : null;
 }
+
+/** もう一度入れてもらったアドレスが、探した人のものか。別の人を消す取り違えを防ぐ */
+export async function sameEmail(d: Deps, a: Asked, email: unknown): Promise<boolean> { const e = normalizeEmail(email); return !!e && (await d.keys.hash('email', e)) === a.hash; }
 
 /** 渡すもの。1つの登録ごとの情報と、本人が書いた通報 */
 export interface Own {
