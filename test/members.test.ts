@@ -33,7 +33,7 @@ test('K4 18歳未満として止めた人は、一覧に出ず、直接送って
   for (const p of [b, y]) { assert.equal(user(k, p.id).status, 'left'); assert.equal(k.q('SELECT * FROM profiles WHERE user_id=?', p.id).length, 0); assert.equal((await k.adm(`/admin/members/${p.id}`)).status, 404); assert.match(message(await lift(k, p.id)), /解けません/); assert.match((await p.login()).text, /利用できません/); }
   assert.equal(banned(), 2); assert.match((await k.adm('/admin/members')).text, /止めている会員はいません/);
   // 先に止めた人が、あとで18歳未満と分かり、情報を消すのに失敗したとき。半端な状態にはならず、もう一度押すと終わる
-  const k2 = await kit(), s = await stopped(k2), key = user(k2, s.b.id).person_key, before = user(k2, s.b.id), real = k2.deps.db.batch.bind(k2.deps.db); (k2.deps.db as any).batch = () => { throw new Error('こわれた'); }; await assert.rejects(stopMinor(k2.deps, key)); (k2.deps.db as any).batch = real; assert.deepEqual(user(k2, s.b.id), before);
+  const k2 = await kit(), s = await stopped(k2), key = user(k2, s.b.id).person_key, before = user(k2, s.b.id), real = k2.deps.db.batch.bind(k2.deps.db); let n = 0; (k2.deps.db as any).batch = (l: any) => { if (n++) throw new Error('こわれた'); return real(l); }; await assert.rejects(stopMinor(k2.deps, key)); (k2.deps.db as any).batch = real; assert.deepEqual(user(k2, s.b.id), before);
   await stopMinor(k2.deps, key); assert.equal(user(k2, s.b.id).email_enc, null); assert.doesNotMatch((await k2.adm('/admin/members')).text, /けんた/); assert.equal((await k2.adm(`/admin/members/${s.b.id}`)).status, 404); assert.match(message(await lift(k2, s.b.id)), /解けません/); assert.match((await s.b.login()).text, /利用できません/);
 });
 test('K5 90日の直前までは解ける。ちょうど90日からは、片付けの前でも解けない。解いたあとは、登録の途中でも30日残る', async () => {
@@ -62,7 +62,7 @@ test('K8 停止と解除が、どこで重なっても、「使用中なのに�
 });
 test('K9 止める途中で失敗しても、通報の画面からもう一度止められる', async () => {
   const k = await kit(), { a, b, id } = await k.couple(), real = k.deps.db.batch.bind(k.deps.db); await a.req(`/report/${id}`, { category: 'そのほか' }); const path = `/admin/reports/${k.q('SELECT id FROM reports')[0].id}`;
-  (k.deps.db as any).batch = () => { throw new Error('こわれた'); }; assert.equal((await k.adm(path, { do: 'stop', why: STOP_REASONS[0] })).status, 500); (k.deps.db as any).batch = real; assert.equal(user(k, b.id).status, 'active');
+  let n = 0; (k.deps.db as any).batch = (l: any) => { if (n++) throw new Error('こわれた'); return real(l); }; assert.equal((await k.adm(path, { do: 'stop', why: STOP_REASONS[0] })).status, 500); (k.deps.db as any).batch = real; assert.equal(user(k, b.id).status, 'active');
   const t = (await k.adm(path)).text; assert.match(t, /この会員を止める/); assert.doesNotMatch(t, /もう止まっています/); await k.adm(path, { do: 'stop', why: STOP_REASONS[0] }); assert.equal(user(k, b.id).status, 'suspended'); assert.match((await k.adm('/admin/members')).text, /けんたさん/);
 });
 test('K10 停止を解く画面に、その人へのほかの通報の数と、まだ確かめていない数が出る。ほかの人への通報は数えない', async () => {

@@ -13,6 +13,7 @@ export async function issueCode(d: Deps, email: string): Promise<string | null> 
   try { await d.mailer.send({ to: email, subject: '確認コードのお知らせ', text: `確認コード: ${code}\n\n${LIMITS.codeMinutes}分以内に、開いている画面へ入力してください。\n心当たりがない場合は、このメールを消してください。` }); } catch { console.error('mail failed'); await run(d, 'DELETE FROM login_codes WHERE ticket_hash=?', t); return null; }
   return ticket;
 }
+const REFUSED = 'このメールアドレスでは利用できません。';
 export async function verifyCode(d: Deps, email: string, code: string, ticket: string): Promise<User | string> {
   const h = await d.keys.hash('email', email), now = d.now();
   // 先に回数を増やしてから照合する(同時に試されても上限を超えない)
@@ -20,16 +21,19 @@ export async function verifyCode(d: Deps, email: string, code: string, ticket: s
   if (!row || row.code_hash !== (await d.keys.hash('code', h + code))) return 'コードが違うか、期限が切れています。5回まちがえたときは、もう一度送ってください。';
   await run(d, 'DELETE FROM login_codes WHERE email_hash=?', h);
   const person = await d.keys.hash('person', email);
-  if (await one(d, 'SELECT 1 FROM banned WHERE person_key=? AND until>?', person, now)) return 'このメールアドレスでは利用できません。';
+  if (await one(d, 'SELECT 1 FROM banned WHERE person_key=? AND until>?', person, now)) return REFUSED;
   const found = await one<User>(d, `${USER} WHERE u.email_hash=?`, h);
-  if (found) return found.status === 'active' ? found : 'このメールアドレスでは利用できません。';
+  if (found) return found.status === 'active' ? found : REFUSED;
   const id = randomId();
-  await d.db.batch([st(d, 'INSERT INTO users (id,person_key,email_hash,email_enc,created_at) VALUES (?,?,?,?,?)', id, person, h, await d.keys.seal('email:' + id, email), now), ...keepApart(d, person, null)]);
-  return (await userById(d, id))!;
+  // 断る印は、行を作る文の中でも確かめる
+  const made = await d.db.batch([
+    st(d, 'INSERT INTO users (id,person_key,email_hash,email_enc,created_at) SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS (SELECT 1 FROM banned WHERE person_key=?2 AND until>?5)', id, person, h, await d.keys.seal('email:' + id, email), now),
+    ...keepApart(d, person, null, 'EXISTS (SELECT 1 FROM users WHERE id=?3)', id)]);
+  return made[0]!.meta.changes ? (await userById(d, id))! : REFUSED;
 }
 export async function startSession(d: Deps, userId: string): Promise<string> {
-  const token = randomId(32); await run(d, 'UPDATE users SET seen_at=? WHERE id=?', d.now(), userId);
-  await run(d, 'INSERT INTO sessions (token_hash,user_id,expires_at) VALUES (?,?,?)', await d.keys.hash('session', token), userId, d.now() + LIMITS.sessionDays * DAY);
+  const token = randomId(32); await run(d, "UPDATE users SET seen_at=? WHERE id=? AND status='active'", d.now(), userId);
+  await run(d, "INSERT INTO sessions (token_hash,user_id,expires_at) SELECT ?,id,? FROM users WHERE id=? AND status='active'", await d.keys.hash('session', token), d.now() + LIMITS.sessionDays * DAY, userId);
   return token;
 }
 export async function sessionUser(d: Deps, token: string | undefined): Promise<User | null> {

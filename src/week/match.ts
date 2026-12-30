@@ -2,7 +2,7 @@ import { DAY, LIMITS } from '../core/config.ts';
 import { randomId } from '../core/crypto.ts';
 import { all, dropFiles, dropped, one, queueStop, rateLimit, run, sendOnce, sendStop, st, SUBJECT, tellOperator, willDropOf } from '../core/db.ts';
 import type { Deps, User } from '../core/deps.ts';
-import { FROM, keepApart, type Card } from '../core/people.ts';
+import { FROM, keepApart, VISIBLE, type Card } from '../core/people.ts';
 import { stopText, type Notice } from '../core/stop.ts';
 import { jstDay } from '../core/util.ts';
 import { alive, endedAt, KEEP_MS, MATCH_MS } from './rules.ts';
@@ -18,7 +18,7 @@ export async function like(d: Deps, me: User, other: Card): Promise<{ matchId: s
   if (!other.liked) {
     // 届いたいいねに返すときは、1日の上限に数えない
     if (!other.likes_me && !(await rateLimit(d, `like:${me.id}:${jstDay(now)}`, LIMITS.likesPerDay, 2 * DAY))) return { error: `今日のいいねは${LIMITS.likesPerDay}人までです。日付が変わると、また送れます。` };
-    await run(d, 'INSERT OR IGNORE INTO likes (from_id,to_id,created_at) VALUES (?,?,?)', me.id, other.id, now);
+    await run(d, `INSERT OR IGNORE INTO likes (from_id,to_id,created_at) SELECT ?1,u.id,?3 ${FROM} WHERE ${VISIBLE} AND u.id=?2 AND EXISTS (SELECT 1 FROM users WHERE id=?1 AND status='active')`, me.id, other.id, now); // 画面に出したあとで、どちらかが使えなくなったかもしれない
   }
   const [a, b] = me.id < other.id ? [me.id, other.id] : [other.id, me.id], id = randomId();
   // 4つをまとめて行う。同時に押されても、マッチは1つしかできない
@@ -95,8 +95,10 @@ const endWhere = (d: Deps, reason: Reason, where: string, ...p: string[]) => [
   st(d, `UPDATE matches AS m SET ended_at=?1, end_reason='${reason}' WHERE ${alive('?1')} AND ${where}`, d.now(), ...p),
 ];
 export const end = (d: Deps, me: string, matchId: string) => d.db.batch(endWhere(d, 'ended', 'm.id=?2 AND (m.a_id=?3 OR m.b_id=?3)', matchId, me));
+/** 印の、その人の側の期限。画面を開いている間に退会していれば、退会したときと同じく1年にする */
+const goneUntil = (u: string) => `CASE WHEN NOT EXISTS (SELECT 1 FROM users x WHERE x.person_key=${u}.person_key AND x.status<>'left') THEN ?3 END`;
 export const block = (d: Deps, me: string, other: string) => d.db.batch([
-  st(d, 'INSERT OR IGNORE INTO blocks (from_key,to_key) SELECT a.person_key,b.person_key FROM users a JOIN users b ON b.id=?2 WHERE a.id=?1', me, other),
+  st(d, `INSERT OR IGNORE INTO blocks (from_key,to_key,from_until,to_until) SELECT a.person_key,b.person_key,${goneUntil('a')},${goneUntil('b')} FROM users a JOIN users b ON b.id=?2 WHERE a.id=?1`, me, other, d.now() + LIMITS.personKeyDays * DAY),
   st(d, 'DELETE FROM likes WHERE (from_id=?1 AND to_id=?2) OR (from_id=?2 AND to_id=?1)', me, other),
   ...endWhere(d, 'blocked', 'm.a_id=MIN(?2,?3) AND m.b_id=MAX(?2,?3)', me, other),
 ]);
@@ -114,8 +116,13 @@ export async function leave(d: Deps, id: string, waitlistToo = true): Promise<vo
   const who = await one<{ person_key: string }>(d, 'SELECT person_key FROM users WHERE id=?', id); if (!who) return;
   await dropFiles(d, dropped((await d.db.batch([willDropOf(d, id), ...leaving(d, id, who.person_key, waitlistToo)]))[0]));
 }
-/** 登録し直しを断る印。free なら、いま使っている登録がないときだけ書く。返す値は、書けたか */
-export const ban = async (d: Deps, key: string, free = false) => (await run(d, `INSERT OR REPLACE INTO banned (person_key,until) SELECT ?1,?2 ${free ? "WHERE NOT EXISTS (SELECT 1 FROM users WHERE person_key=?1 AND status='active')" : ''}`, key, d.now() + LIMITS.personKeyDays * DAY)) > 0;
+/** 登録し直しを断る印。書けたら、首都圏の外で待っている情報も同じまとまりで消す。free なら、いま使っている登録がないときだけ書く。返す値は、書けたか */
+export async function ban(d: Deps, key: string, free = false): Promise<boolean> {
+  const until = d.now() + LIMITS.personKeyDays * DAY;
+  const r = await d.db.batch([st(d, `INSERT OR REPLACE INTO banned (person_key,until) SELECT ?1,?2 ${free ? "WHERE NOT EXISTS (SELECT 1 FROM users WHERE person_key=?1 AND status='active')" : ''}`, key, until),
+    st(d, 'DELETE FROM waitlist WHERE person_key=?1 AND EXISTS (SELECT 1 FROM banned WHERE person_key=?1 AND until=?2)', key, until)]);
+  return r[0]!.meta.changes > 0;
+}
 const ACTIVE = "EXISTS (SELECT 1 FROM users WHERE id=?1 AND status='active')", UNSENT = `SELECT id FROM mail_queue WHERE user_id=?1 AND kind='stop' AND NOT ${ACTIVE}`;
 /** 止める文。1つ目は、本人に知らせたかの記録で、使っていた人だけに書く。over なら、先に止めた人のお知らせがまだ送れていないときも、それを消して書く。queue は、記録と同じまとまりで控えるお知らせ */
 const stopping = (d: Deps, id: string, tell: Notice | undefined, over: boolean, queue: D1PreparedStatement[] = []) => {

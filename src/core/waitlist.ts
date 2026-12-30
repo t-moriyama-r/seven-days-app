@@ -37,10 +37,12 @@ export async function sendOpened(d: Deps, max: number): Promise<void> {
   for (const { email_hash: h } of await all<{ email_hash: string }>(d, `SELECT email_hash FROM waitlist WHERE ${due} ORDER BY next_at LIMIT ?3`, now, open, max)) {
     if (!(await rateLimit(d, today, LIMITS.openMailsPerDay, DAY))) break;
     // メール会社が番号を覚えている24時間は同じものを使い、もう届いていた人にも2回は届かないようにする。間は5分から広がって、長くて1時間
-    const w = await one<{ area: string; email_enc: string; notice_id: string }>(d, `UPDATE waitlist SET tries=tries+1, notice_id=CASE WHEN first_at<=?4 THEN lower(hex(randomblob(16))) ELSE notice_id END, first_at=CASE WHEN first_at>?4 THEN first_at ELSE ?1 END, next_at=?1+60000*MIN(60, 5<<tries)
-      WHERE email_hash=?3 AND ${due} RETURNING area, email_enc, notice_id`, now, open, h, old);
+    const w = (await d.db.batch<{ area: string; email_enc: string; notice_id: string }>([
+      st(d, 'DELETE FROM waitlist AS w WHERE w.email_hash=? AND EXISTS (SELECT 1 FROM banned b WHERE b.person_key=w.person_key AND b.until>?)', h, now), // 登録を断る人には送らず、消す
+      st(d, `UPDATE waitlist SET tries=tries+1, notice_id=CASE WHEN first_at<=?4 THEN lower(hex(randomblob(16))) ELSE notice_id END, first_at=CASE WHEN first_at>?4 THEN first_at ELSE ?1 END, next_at=?1+60000*MIN(60, 5<<tries)
+      WHERE email_hash=?3 AND ${due} RETURNING area, email_enc, notice_id`, now, open, h, old)]))[1]!.results[0];
     const unused = () => run(d, 'UPDATE rate_limits SET n=n-1 WHERE k=?', today); // 送れなかった分は、1日の数に入れない
-    if (!w) { await unused(); continue; } // ほかの回が先に送ったか、本人が登録したか、待ち直した
+    if (!w) { await unused(); continue; } // ほかの回が先に送ったか、本人が登録したか、待ち直したか、登録を断る人だった
     try {
       await d.mailer.send({ id: w.notice_id, to: await d.keys.open('wait:' + h, w.email_enc), subject: `${w.area}でも始まりました`, text: `「${config.serviceName}」に、${w.area}でも登録できるようになりました。ログインの画面から、このメールアドレスで登録できます。\n\n開いたら知らせてほしいと残してくださった方に、1回だけ送っています。残していただいた地域とメールアドレスは、このメールを送ったら消します。` });
     } catch (e) {

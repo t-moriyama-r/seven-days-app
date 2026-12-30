@@ -67,7 +67,7 @@ member.get('/agree', (c) => { const to = inside(c.req.query('to')); return mustA
 member.post('/agree', async (c) => {
   const d = c.get('deps'), u = c.get('user'), f = await c.req.parseBody(), to = inside(f.to); if (!mustAgree(u)) return go(c, to);
   const lack = lacks(f); if (lack) return Agree(c, to, lack, 400);
-  await run(d, 'UPDATE users SET agreed_terms=?, agreed_at=? WHERE id=?', TERMS, d.now(), u.id); return go(c, to);
+  await run(d, "UPDATE users SET agreed_terms=?, agreed_at=? WHERE id=? AND status='active'", TERMS, d.now(), u.id); return go(c, to);
 });
 
 // ---- 登録 ----
@@ -88,8 +88,8 @@ member.post('/start/basic', async (c) => {
   if (age < 18) return Basic(c, '18歳未満の方はこのサイトを利用できません。');
   if (age > 100) return Basic(c, '生まれた年を確かめてください。');
   const lack = lacks(f) ?? (f.single === '1' && f.adult === '1' ? null : NOT_ALL); if (lack) return Basic(c, lack);
-  await run(d, 'UPDATE users SET gender=?, birth_year=?, area=?, agreed_at=?, agreed_terms=? WHERE id=? AND gender IS NULL', g, y, String(f.area), d.now(), TERMS, u.id);
-  await run(d, 'DELETE FROM waitlist WHERE email_hash=?', u.email_hash); // 登録できたので、知らせる必要がなくなった
+  await d.db.batch([st(d, "UPDATE users SET gender=?, birth_year=?, area=?, agreed_at=?, agreed_terms=? WHERE id=? AND status='active' AND gender IS NULL", g, y, String(f.area), d.now(), TERMS, u.id),
+    st(d, 'DELETE FROM waitlist WHERE email_hash=(SELECT email_hash FROM users WHERE id=?)', u.id)]); // 登録できたので、知らせる必要がなくなった
   return go(c, '/home');
 });
 member.get('/start/outside', (c) => (stageOf(c.get('user')) !== 'basic' ? go(c, '/home') : c.html(<Page title="首都圏から始めています"><Head title="首都圏から始めています" back="/start/basic" /><main class="pad">
@@ -98,8 +98,12 @@ member.get('/start/outside', (c) => (stageOf(c.get('user')) !== 'basic' ? go(c, 
 member.post('/start/outside', async (c) => {
   const d = c.get('deps'), u = c.get('user'), area = pick(closedAreas(), (await c.req.parseBody()).area); if (stageOf(u) !== 'basic') return go(c, '/home');
   if (!area) return go(c, '/start/outside');
-  const email = await d.keys.open('email:' + u.id, u.email_enc!);
-  await d.db.batch([st(d, 'INSERT OR REPLACE INTO waitlist (email_hash,email_enc,area,created_at) VALUES (?,?,?,?)', u.email_hash!, await d.keys.seal('wait:' + u.email_hash, email), area, d.now()), ...keepApart(d, u.person_key, d.now() + LIMITS.personKeyDays * DAY), st(d, 'DELETE FROM users WHERE id=?', u.id)]);
+  const email = await d.keys.open('email:' + u.id, u.email_enc!), now = d.now();
+  // まだ使えて、登録の続きが済んでいないときだけ、待つ人に移す
+  const me = "FROM users AS u WHERE u.id=?1 AND u.status='active' AND u.gender IS NULL AND NOT EXISTS (SELECT 1 FROM banned b WHERE b.person_key=u.person_key AND b.until>?2)";
+  const r = await d.db.batch([st(d, `INSERT OR REPLACE INTO waitlist (email_hash,person_key,email_enc,area,created_at) SELECT u.email_hash,u.person_key,?3,?4,?2 ${me}`, u.id, now, await d.keys.seal('wait:' + u.email_hash, email), area), st(d, `DELETE ${me}`, u.id, now),
+    ...keepApart(d, u.person_key, now + LIMITS.personKeyDays * DAY, 'NOT EXISTS (SELECT 1 FROM users WHERE id=?3)', u.id)]);
+  if (!r[0]!.meta.changes) return go(c, '/home');
   d.session.clear(c);
   return c.html(<Page title="受け付けました"><Head title="受け付けました" /><main class="pad"><Empty title="受け付けました"><p>{area}で始めるときに、メールで知らせます。</p><a class="btn line" href="/">最初の画面へ</a></Empty></main></Page>);
 });
@@ -112,7 +116,7 @@ async function saveProfile(c: C): Promise<{ error: string; v: Profile } | null> 
   const f = await c.req.parseBody(), v = { nickname: text(f.nickname, 10), job: text(f.job, 12), about: text(f.about, 200) };
   if (!v.nickname || !v.job) return { error: '入力していないところがあります。', v };
   const error = checkProfile(`${v.nickname}\n${v.job}\n${v.about}`); if (error) return { error, v };
-  await run(c.get('deps'), 'INSERT INTO profiles (user_id,nickname,job,about) VALUES (?1,?2,?3,?4) ON CONFLICT(user_id) DO UPDATE SET nickname=?2, job=?3, about=?4', c.get('user').id, v.nickname, v.job, v.about);
+  await run(c.get('deps'), "INSERT INTO profiles (user_id,nickname,job,about) SELECT id,?2,?3,?4 FROM users WHERE id=?1 AND status='active' ON CONFLICT(user_id) DO UPDATE SET nickname=?2, job=?3, about=?4", c.get('user').id, v.nickname, v.job, v.about);
   return null;
 }
 const StartProfile = (c: C, v: Partial<Profile>, error?: string) => c.html(<Page title="プロフィール"><Head title="プロフィール" /><main class="pad"><Prog on={1} /><Flash text={error} bad /><form class="form" method="post" action="/start/profile"><ProfileFields v={v} /><button class="btn wide">次へ</button></form></main></Page>, error ? 400 : 200);
@@ -162,13 +166,13 @@ member.post('/u/:id/like', async (c) => {
 });
 member.post('/u/:id/pass', async (c) => {
   const d = c.get('deps'), u = c.get('user'), p = await visibleCard(d, u.id, c.req.param('id'));
-  if (p) await run(d, 'INSERT OR IGNORE INTO passes (from_id,to_id) VALUES (?,?)', u.id, p.id);
+  if (p) await run(d, "INSERT OR IGNORE INTO passes (from_id,to_id) SELECT a.id,b.id FROM users a JOIN users b ON b.id=?2 WHERE a.id=?1 AND a.status='active' AND b.status='active'", u.id, p.id);
   return go(c, from((await c.req.parseBody()).from));
 });
 member.get('/likes', async (c) => {
   const d = c.get('deps'), u = c.get('user');
   const list = await all<Card>(d, `SELECT ${CARD} ${FROM} JOIN likes k ON k.from_id=u.id AND k.to_id=?1 WHERE ${VISIBLE} AND NOT EXISTS (SELECT 1 FROM passes x WHERE x.from_id=?1 AND x.to_id=u.id) ORDER BY k.created_at DESC LIMIT 50`, u.id);
-  await run(d, 'UPDATE users SET likes_seen_at=? WHERE id=?', d.now(), u.id);
+  await run(d, "UPDATE users SET likes_seen_at=? WHERE id=? AND status='active'", d.now(), u.id);
   return c.html(<Page title="いいね" cls="tabbed"><Head title="届いたいいね" /><main>{list.length ? <ul class="likes">{list.map((p) => <li><PersonCard c={p} now={d.now()} /><Act id={p.id} from="/likes" /></li>)}</ul> : <Empty title="届いたいいねはありません"><p>「さがす」でいいねを送って、待ってみてください。</p></Empty>}</main>
     <Tabs on="/likes" likes={0} talk={await unread(d, u.id)} /></Page>);
 });
@@ -288,7 +292,7 @@ async function Edit(c: C, v?: Partial<Profile>, error?: string) {
 member.get('/me/edit', (c) => Edit(c));
 member.post('/me/edit', async (c) => {
   const area = pick(OPEN_AREAS, (await c.req.parseBody()).area); if (!area) return Edit(c, undefined, '地域を選んでください。'); const r = await saveProfile(c); if (r) return Edit(c, r.v, r.error);
-  await run(c.get('deps'), 'UPDATE users SET area=? WHERE id=?', area, c.get('user').id); return go(c, '/me');
+  await run(c.get('deps'), "UPDATE users SET area=? WHERE id=? AND status='active'", area, c.get('user').id); return go(c, '/me');
 });
 member.get('/me/photo', async (c) => { const u = c.get('user'), ph = await myPhoto(c); return c.html(<Page title="写真"><Head title="写真" back="/me" /><main class="pad">{ph ? <div class="nowphoto"><Face id={u.id} name={u.nickname!} photo /><p>{PHOTO[ph.status]}</p></div> : null}
   <form class="form" data-photo="/me/photo"><label class="btn line filebtn" for="photo_file"><Icon n="camera" />写真を選ぶ<input type="file" id="photo_file" accept="image/jpeg,image/png,image/webp" /></label><div class="maskbox" hidden><canvas></canvas></div><p class="flash bad" data-error hidden></p><button class="btn wide" disabled>この写真を送る</button></form><p class="note">運営が確かめてから公開します。撮影した場所などの記録は、送る前に取り除きます。</p></main></Page>); });

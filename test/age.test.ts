@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { STOP_REASONS } from '../src/core/stop.ts';
-import { jpeg, kit } from './kit.ts';
+import { afterRead, jpeg, kit } from './kit.ts';
 
 type Kit = Awaited<ReturnType<typeof kit>>;
 const REASON = '画像が読み取れません', mailed = (k: Kit, to: string) => k.mails.filter((m) => m.to === to && /年齢/.test(m.text)).length;
@@ -13,11 +13,6 @@ async function slowApprove(k: Kit, id: string, between: () => Promise<unknown>) 
   const get = k.files.get.bind(k.files); let go!: () => void, reached!: () => void; const wait = new Promise<void>((r) => { go = r; }), at = new Promise<void>((r) => { reached = r; });
   k.files.get = async (key) => { k.files.get = get; const b = await get(key); reached(); await wait; return b; };
   const late = k.adm(`/admin/age/${id}`, { do: 'ok', birth: '1996-04-01' }); await at; await between(); go(); return decodeURIComponent((await late).to!);
-}
-/** part を含む文で読んだ直後に、1回だけ between を済ませる。読んでから書くまでの間に、ほかの操作が入った場合を作る */
-function afterRead(k: Kit, part: string, between: () => Promise<unknown>) {
-  const db = k.deps.db as any, real = db.prepare.bind(db); let done = false; const wait = async (r: unknown) => { if (!done) { done = true; db.prepare = real; await between(); } return r; };
-  db.prepare = (q: string) => (q.includes(part) ? { bind: (...p: any[]) => { const s = real(q).bind(...p); return { all: async () => wait(await s.all()), first: async () => wait(await s.first()) }; } } : real(q)); return () => done;
 }
 
 test('Y1 2人が同時に承認しても、お知らせと記録は1件ずつ', async () => {
