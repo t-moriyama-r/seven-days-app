@@ -79,6 +79,10 @@ test('C9 本文を使わずに断っても、同じ接続で次の送信がで�
   const post = (path, body, Origin = origin) => new Promise((ok, ng) => { const q = request({ host: at.hostname, port: at.port, path, method: 'POST', agent, headers: { Host: `localhost:${at.port}`, Origin, 'Content-Type': 'application/octet-stream', 'Content-Length': body.length } }, (r) => { sockets.add(q.socket); r.resume().on('end', () => ok(r.statusCode)).on('error', ng); }); q.on('error', ng).end(body); });
   try { for (let i = 0; i < 5; i++) assert.deepEqual([await post('/me/photo', big), await post('/me', big, 'https://evil.example'), await post('/me/photo', big.subarray(0, 510_000))], [413, 403, 303]); assert.equal(sockets.size, 1); } finally { agent.destroy(); } // 最後の1つは、ログインが切れた人の写真
 });
+test('C11 運営が足した言葉は、次の送信から止まり、消すとまた送れる', async () => {
+  const a = await person('ゆい', '女性', 'j@example.test'), b = await person('たくみ', '男性', 'k@example.test'); await a.req(`/u/${b.id}/like`, { from: '/search' }); const url = (await b.req(`/u/${a.id}/like`, { from: '/likes' })).to.replace('/new-match', ''), say = async () => (await a.req(url, { body: '青い 風船を見ました' })).status, word = (act) => admin('/admin/words', { word: '青い風船', kind: '投資や副業の紹介、営業', do: act });
+  assert.equal(await say(), 303); assert.equal((await word('add')).to, '/admin/words?ok=add'); assert.equal(await say(), 400); assert.equal((await word('add')).status, 400); assert.match((await admin('/admin/words')).text, /足した言葉 1個/); assert.equal((await word('remove')).to, '/admin/words?ok=remove'); assert.equal(await say(), 303);
+});
 test('C4 運営の画面は、正しい署名がなければ開かない', async () => {
   const t = async (o, k, h) => (await new Browser('').req('/admin', undefined, { 'Cf-Access-Jwt-Assertion': await jwt(o, k, h) })).status; assert.equal(await t(), 200); assert.equal((await new Browser('').req('/admin')).status, 404);
   assert.equal(await t({ aud: ['other'] }), 404); assert.equal(await t({ exp: Date.now() / 1000 - 1 }), 404); assert.equal(await t({ iss: 'https://evil.cloudflareaccess.com' }), 404); assert.equal(await t({}, other), 404); assert.equal(await t({}, pair, { alg: 'none' }), 404); assert.equal(await t({}, pair, { kid: 'zz' }), 404);

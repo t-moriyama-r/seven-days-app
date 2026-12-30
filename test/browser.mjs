@@ -160,6 +160,8 @@ test('B1 登録からマッチ、メッセージ、「会った」までを、�
   // 停止、停止を解く、操作の記録
   await open(admin, '/admin/members'); await look(admin, '運営の止めている会員、いない'); await open(admin, '/admin/reports'); await next(admin, '確かめる'); await fill(admin, { 本人に知らせる理由: '勧誘や営業をしたため' }); await next(admin, 'この会員を止める');
   await open(admin, '/admin/members'); await look(admin, '運営の止めている会員'); await next(admin, '停止を解く'); await look(admin, '運営の停止を解く画面'); await fill(admin, { 停止を解く理由: '申し出を確かめ、間違いと分かったため' }); await press(admin, '停止を解く'); await look(admin, '運営の停止を解く確認'); await next(admin, '進む'); await has(admin, /停止を解きました/);
+  // 止める言葉
+  await open(admin, '/admin/words'); await fill(admin, { 足す言葉: '青い風船', 種類: '投資や副業の紹介、営業', '試す例文(1行に1つ、20個まで、なくてもよい)': '青い風船を売っています\n青い空がきれいです' }); await next(admin, '試す'); await has(admin, /足すと止まります/); await look(admin, '運営の止める言葉を試したところ'); await press(admin, 'この言葉を足す'); await next(admin, '進む'); await has(admin, /足しました/); await look(admin, '運営の止める言葉');
   await open(admin, '/admin/log'); await has(admin, /理由: 申し出を確かめ/); await look(admin, '運営の操作の記録');
   assert.deepEqual(errors, []);
 });

@@ -4,16 +4,18 @@ import { AGE_REJECT, isOpen, LIMITS, URGENT } from '../core/config.ts';
 import { randomId } from '../core/crypto.ts';
 import { all, audit, dropFiles, lastBeat, one, queueAge, readFile, run, sendNow, st, willDrop, STILL } from '../core/db.ts';
 import type { AppEnv, C, Deps } from '../core/deps.ts';
+import { checkMessage, KINDS, norm, type Word } from '../core/moderation.ts';
 import { STOP_MINOR, STOP_QUIET, STOP_REASONS } from '../core/stop.ts';
 import { dayLabel, isAdult, pick, text, timeLabel, validDate } from '../core/util.ts';
 import { startOpened, stuckCount, stuckText, waiting } from '../core/waitlist.ts';
+import { addWord, badWord, NORMAL, removeWord, stopsNormal, words } from '../core/words.ts';
 import { ban, daysLeft, reportsOn, restore, stopMinor, stoppedMember, stoppedMembers, suspendPerson, type Stopped } from '../week/match.ts';
 import { leftLabel } from '../week/rules.ts';
 import { Empty, Flash, Options, Page } from '../views/ui.tsx';
 
 export const admin = new Hono<AppEnv>();
 admin.use('*', async (c, next) => { const who = await c.get('deps').admin(c); if (!who) return c.notFound(); c.set('admin', who); return next(); });
-const Adm = ({ title, on, children }: { title: string; on: string; children?: Child }) => <Page title={title} wide cls="adm"><header class="admhead"><b>運営</b><nav>{[['/admin', 'はじめ'], ['/admin/age', '年齢確認'], ['/admin/photos', '写真'], ['/admin/reports', '通報'], ['/admin/members', '止めている会員'], ['/admin/waitlist', '待っている人'], ['/admin/log', '操作の記録']].map(([h, t]) => <a href={h} class={h === on ? 'on' : ''}>{t}</a>)}</nav></header><main class="pad"><h1>{title}</h1>{children}</main></Page>;
+const Adm = ({ title, on, children }: { title: string; on: string; children?: Child }) => <Page title={title} wide cls="adm"><header class="admhead"><b>運営</b><nav>{[['/admin', 'はじめ'], ['/admin/age', '年齢確認'], ['/admin/photos', '写真'], ['/admin/reports', '通報'], ['/admin/members', '止めている会員'], ['/admin/waitlist', '待っている人'], ['/admin/words', '止める言葉'], ['/admin/log', '操作の記録']].map(([h, t]) => <a href={h} class={h === on ? 'on' : ''}>{t}</a>)}</nav></header><main class="pad"><h1>{title}</h1>{children}</main></Page>;
 const at = (ms: number) => `${dayLabel(ms)} ${timeLabel(ms)}`;
 const PAGE = 50;
 const skip = (p: string | undefined) => (/^[1-9]\d{0,5}$/.test(p ?? '') ? Number(p) - 1 : 0) * PAGE;
@@ -151,14 +153,39 @@ admin.post('/waitlist', async (c) => {
   if (!isOpen(area)) return back('まだ登録できない県があるので、知らせられません。');
   return (await startOpened(c.get('deps'), area, c.get('admin'))) ? c.redirect('/admin/waitlist?ok=1', 303) : back('これから知らせる人はいません。ほかの人が先に始めたかもしれません。');
 });
+// ---- 送る前に止める言葉。試してから足す ----
+interface Trial { raw: string; word: string; kind: string | null; examples: string; error: string | null }
+const Tried = ({ t, list }: { t: Trial; list: Word[] }) => {
+  const stops = stopsNormal(t.word), lines = t.examples.split('\n').map((x) => x.trim()).filter(Boolean).slice(0, 20), result = (x: string) => (checkMessage(x, list) ? 'いまも止まります' : norm(x).includes(t.word) ? '足すと止まります' : '止まりません');
+  return <><h2>試した結果</h2><Flash text={t.error} bad />{t.word ? <><p>文字をそろえて「{t.word}」として比べます。ふつうの会話の例文{NORMAL.length}個のうち、止まるのは{stops.length}個です。</p>{stops.length ? <ul class="notes">{stops.map((x) => <li>{x}</li>)}</ul> : null}</> : null}
+    {t.word && lines.length ? <ul class="plain">{lines.map((x) => <li><div>{x}</div><small>{result(x)}</small></li>)}</ul> : null}
+    {t.error ? null : <form class="form" method="post" action="/admin/words" data-confirm={`「${t.word}」を足しますか。この言葉が入ったメッセージとプロフィールは、すぐに全員が送れなくなります。`}><input type="hidden" name="word" value={t.raw} /><input type="hidden" name="kind" value={t.kind!} /><input type="hidden" name="do" value="add" /><button class="btn">この言葉を足す</button></form>}</>;
+};
+async function Words(c: C, t?: Trial, status: 200 | 400 = 200) {
+  const list = await words(c.get('deps')), ok = c.req.query('ok');
+  return c.html(<Adm title="止める言葉" on="/admin/words"><Flash text={ok === 'add' ? '足しました。次の送信から止まります。' : ok === 'remove' ? '消しました。次の送信から止まりません。' : null} /><Flash text={c.req.query('e')} bad />
+    <p class="note">もとからある判定に、言葉を足せます。メッセージとプロフィールを送る前に確かめ、入っていたら止めます。会員には種類だけを伝え、どの言葉で止まったかは伝えません。規約で知らせている3つの種類のほかの目的では、足さないでください。会員の名前や連絡先も入れないでください。</p>
+    <form class="form" method="post" action="/admin/words"><label for="word">足す言葉</label><input id="word" name="word" maxlength={LIMITS.wordLength} value={t?.raw ?? ''} required /><p class="note">空白と一部の記号を取り除き、全角と半角、大文字と小文字をそろえてから比べます。</p>
+      <label for="kind">種類</label><Options name="kind" all={KINDS} value={t?.kind} /><label for="examples">試す例文(1行に1つ、20個まで、なくてもよい)</label><textarea id="examples" name="examples" rows={4} maxlength={2000}>{t?.examples}</textarea><p class="note">例文は保存しません。</p><button class="btn line">試す</button></form>
+    {t ? <Tried t={t} list={list} /> : null}
+    <h2>足した言葉 {list.length}個</h2>{list.length ? <ul class="plain">{list.toReversed().map(([w, kind, when]) => <li><div><b>{w}</b><small>{kind}、{at(when)}に追加</small></div><form method="post" action="/admin/words" data-confirm={`「${w}」を消しますか。この言葉が入ったメッセージを、すぐに送れるようになります。`}><input type="hidden" name="word" value={w} /><input type="hidden" name="do" value="remove" /><button class="btn line small">消す</button></form></li>)}</ul> : <Empty title="足した言葉はありません" />}</Adm>, status);
+}
+admin.get('/words', (c) => Words(c));
+admin.post('/words', async (c) => {
+  const d = c.get('deps'), f = await c.req.parseBody(), raw = text(f.word, 100), back = (q: string) => c.redirect('/admin/words?' + q, 303), changed = 'e=' + encodeURIComponent('ほかの人が先に変えました。下の一覧を確かめてください。');
+  if (f.do === 'remove') return back((await removeWord(d, raw, c.get('admin'))) ? 'ok=remove' : changed);
+  const word = norm(raw), kind = pick(KINDS, f.kind), error = badWord(word, await words(d)) ?? (kind ? null : '種類を選んでください。');
+  if (f.do !== 'add' || error || !kind) return Words(c, { raw, word, kind, examples: text(f.examples, 2000), error }, f.do === 'add' ? 400 : 200);
+  return back((await addWord(d, word, kind, c.get('admin'))) ? 'ok=add' : changed);
+});
 const DID: Record<string, string> = {
   age_image: '書類の画像を開いた', age_approved: '年齢を確認した', age_rejected: '書類の送り直しを頼んだ', age_minor: '書類で18歳未満と分かり、止めて情報を消した', photo_ok: '写真を公開した', photo_no: '写真を公開しなかった',
   report_open: '通報を開いた', report_note: '通報のメモを書いた', report_none: '通報を問題なしにした', report_done: '通報を確認済みにした', report_stop: '通報を受けて利用を止めた', report_minor: '通報で18歳未満と分かり、止めて情報を消した', member_restore: '停止を解いた',
-  area_open: '待っている人に、地域が開いたことを知らせ始めた',
+  area_open: '待っている人に、地域が開いたことを知らせ始めた', word_add: '止める言葉を足した', word_remove: '止める言葉を消した',
   stop_told: '止めた理由を、本人あてのメールに書いた', stop_quiet: '止めたことを、本人に知らせなかった',
 };
 admin.get('/log', async (c) => {
   const from = skip(c.req.query('p')), list = await all<{ actor: string; action: string; target: string | null; at: number; note: string | null }>(c.get('deps'), 'SELECT * FROM audit_log ORDER BY seq DESC LIMIT ? OFFSET ?', PAGE + 1, from);
   return c.html(<Adm title="操作の記録" on="/admin/log"><p class="note">新しい順に{PAGE}件ずつ出します。1年で消えます。番号は、対象を見分けるための先頭の6文字です。</p>
-    {list.length ? <ul class="plain">{list.slice(0, PAGE).map((r) => <li><div><b>{DID[r.action] ?? `そのほかの操作(${r.action})`}</b>{r.note ? <p>理由: {r.note}</p> : null}<small>{at(r.at)}、{r.actor.split('@')[0]}{r.target ? (r.action === 'area_open' ? `、${r.target}` : `、番号 ${r.target.slice(0, 6)}`) : ''}</small></div></li>)}</ul> : <Empty title="記録はありません" />}<Pager path="/admin/log" from={from} more={list.length > PAGE} /></Adm>);
+    {list.length ? <ul class="plain">{list.slice(0, PAGE).map((r) => <li><div><b>{DID[r.action] ?? `そのほかの操作(${r.action})`}</b>{r.note ? <p>理由: {r.note}</p> : null}<small>{at(r.at)}、{r.actor.split('@')[0]}{r.target ? (/^(area|word)_/.test(r.action) ? `、${r.target}` : `、番号 ${r.target.slice(0, 6)}`) : ''}</small></div></li>)}</ul> : <Empty title="記録はありません" />}<Pager path="/admin/log" from={from} more={list.length > PAGE} /></Adm>);
 });

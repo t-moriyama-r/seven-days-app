@@ -8,6 +8,7 @@ import { d1 } from '../dev/db-shim.ts';
 import { nodeEngine } from '../dev/engine-node.ts';
 import closed from '../scripts/closed.ts';
 import { OPEN_AREAS } from '../src/core/config.ts';
+import { KINDS } from '../src/core/moderation.ts';
 import { STOP_REASONS } from '../src/core/stop.ts';
 import { suspendPerson } from '../src/week/match.ts';
 import { jpeg, kit } from './kit.ts';
@@ -100,6 +101,11 @@ test('R3 控えのあとに書いた通報のメモは、書き直しも消し�
   await memo(x, '前のメモ'); await memo(y, '消すメモ'); const saved = backup(k); await memo(x, 'あとのメモ'); await memo(y, ''); const want = k.q('SELECT * FROM reports ORDER BY id');
   const p = place(k, saved), { first } = await p.clean(backup(k)); assert.equal(first['通報'], 2); assert.deepEqual(p.q('SELECT * FROM reports ORDER BY id'), want); const text = async (id: string) => (await k.adm(`/admin/reports/${id}`)).text;
   assert.match(await text(x), /あとのメモ/); for (const id of [x, y, z]) assert.doesNotMatch(await text(id), /前のメモ|消すメモ/);
+});
+test('R3 控えのあとに足した止める言葉も、消した言葉も、いまのデータに合わせる', async () => {
+  const k = await kit(), word = (w: string, act = 'add') => k.adm('/admin/words', { word: w, kind: KINDS[2], do: act }), list = (q: Kit['q']) => JSON.parse(q('SELECT list FROM word_list')[0].list).map((x: string[]) => x[0]); await word('青い風船'); await word("';むらさきの傘"); const saved = backup(k);
+  k.tick(1000); await word("';むらさきの傘", 'remove'); await word('"みどりの帽子"'); const want = list(k.q); assert.equal(want.length, 2); const p = place(k, saved); assert.notDeepEqual(list(p.q), want);
+  const { first } = await p.clean(backup(k)); assert.equal(first['止める言葉'], 1); assert.deepEqual(list(p.q), want); assert.match((await k.adm('/admin/words')).text, /青い風船/);
 });
 test('R3 運営の記録を当て直す。登録できて待つ必要がなくなった人は、待つ人から消す', async () => {
   const k = await kit(), a = await k.person('女性'), b = await k.person('男性'), out = new k.Person('out@example.test'); await out.login(); await out.req('/start/outside', { area: '関西' }); const saved = backup(k), had = k.q('SELECT * FROM audit_log').length; assert.equal(k.q('SELECT * FROM waitlist').length, 1);
