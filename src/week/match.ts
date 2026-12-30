@@ -58,15 +58,21 @@ export async function messages(d: Deps, me: string, matchId: string, after: numb
   const rows = await all<{ seq: number; sender_id: string; body_enc: string; created_at: number }>(d, `SELECT * FROM (SELECT * FROM messages WHERE match_id=? AND seq>? AND seq<? ORDER BY ${after === undefined ? 'seq DESC' : 'seq'} LIMIT ?) ORDER BY seq`, matchId, after ?? 0, before, limit);
   return Promise.all(rows.map(async (r) => ({ seq: r.seq, mine: r.sender_id === me, text: await d.keys.open('msg:' + matchId, r.body_enc), at: r.created_at })));
 }
-/** 生きているかを、書き込む文の中で確かめる。期限と同時に送っても入らない */
-export async function send(d: Deps, me: string, matchId: string, text: string): Promise<boolean> {
-  const now = d.now(), body = await d.keys.seal('msg:' + matchId, text), mine = `m.id=?1 AND (m.a_id=?2 OR m.b_id=?2) AND ${alive('?3')}`;
+/** 同じ番号の同じ文を見分ける、照合用の値 */
+const onceOf = (d: Deps, me: string, no: string | null, text: string) => no && d.keys.hash('once', [me, no, text].join('\0'));
+/** 同じ番号の同じ文が、もう届いているか */
+export async function arrived(d: Deps, me: string, matchId: string, text: string, no: string | null): Promise<boolean> { const once = await onceOf(d, me, no, text); return !!once && !!(await one(d, 'SELECT 1 FROM messages WHERE match_id=? AND once=?', matchId, once)); }
+/** 生きているかを、書き込む文の中で確かめる。期限と同時に送っても入らない。
+ *  no は画面が付けた番号。同じ番号で同じ文が何回、同時に届いても、残るのは1通だけ。文を直してから送ったものは、別の1通になる */
+export async function send(d: Deps, me: string, matchId: string, text: string, no: string | null = null): Promise<boolean> {
+  const now = d.now(), body = await d.keys.seal('msg:' + matchId, text), once = await onceOf(d, me, no, text), mine = `m.id=?1 AND (m.a_id=?2 OR m.b_id=?2) AND ${alive('?3')}`;
   const r = await d.db.batch([
-    st(d, `INSERT INTO messages (match_id,sender_id,body_enc,created_at) SELECT m.id,?2,?4,?3 FROM matches m WHERE ${mine}`, matchId, me, now, body),
+    st(d, `INSERT INTO messages (match_id,sender_id,body_enc,created_at,once) SELECT m.id,?2,?4,?3,?5 FROM matches m WHERE ${mine} ON CONFLICT DO NOTHING`, matchId, me, now, body, once),
     count(d, 'talked', `${mine} AND (m.talked | CASE WHEN m.a_id=?2 THEN 1 ELSE 2 END)=3 AND m.talked<>3`, matchId, me, now), // 2人とも1通は送ったマッチ
-    st(d, `UPDATE matches AS m SET last_at=?3, last_sender=?2, talked=m.talked | CASE WHEN m.a_id=?2 THEN 1 ELSE 2 END WHERE ${mine}`, matchId, me, now),
+    st(d, `UPDATE matches AS m SET last_at=?3, last_sender=?2, talked=m.talked | CASE WHEN m.a_id=?2 THEN 1 ELSE 2 END WHERE ${mine}
+      AND EXISTS (SELECT 1 FROM messages WHERE seq=(SELECT MAX(seq) FROM messages WHERE match_id=?1) AND sender_id=?2 AND created_at=?3)`, matchId, me, now), // もう届いていたときは、最後の時刻を変えない
   ]);
-  return r[0]!.meta.changes === 1;
+  return r[0]!.meta.changes === 1 || (await arrived(d, me, matchId, text, no));
 }
 export const markRead = (d: Deps, me: string, id: string, upTo: number) => run(d, 'UPDATE matches SET a_read_at=CASE WHEN a_id=?1 THEN ?2 ELSE a_read_at END, b_read_at=CASE WHEN b_id=?1 THEN ?2 ELSE b_read_at END WHERE id=?3 AND (a_id=?1 OR b_id=?1)', me, upTo, id);
 
