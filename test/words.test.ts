@@ -56,7 +56,7 @@ test('N7 足した言葉の一覧がこわれても、送信とプロフィー�
   };
   try {
     await works(200, null, '空'); await act(k, 'add', WORD); await works(400, null, 'ふつう');
-    for (const x of [null, '', '[["青い', 'null', '{}', '{"a":["青い風船"]}', '5', '"青い風船"']) { spoil(k, x); await works(200, LOST, String(x)); assert.doesNotMatch((await k.adm('/admin/words')).text, /足した言葉はありません/); }
+    for (const x of [null, '', '[["青い', 'null', '{}', '{"a":["青い風船"]}', '5', '"青い風船"']) { spoil(k, x); await works(200, LOST, String(x)); const t = (await k.adm('/admin/words')).text; assert.doesNotMatch(t, /足した言葉はありません|\d+個<\/h2>/); assert.match(t, /<h2>足した言葉<\/h2>/); }
     const odd = [null, 5, '風船', {}, [], [''], ['', KIND, 1], [' ', KIND, 1], [null, KIND, 1], ['です'], ['です', 'ほかの種類', 1], ['です', KIND], ['です', KIND, 'きのう']]; spoil(k, JSON.stringify([...odd, good])); await works(400, SOME(odd.length), '一部'); assert.deepEqual(await list(k), [WORD]);
     k.q('DROP TABLE word_list'); await works(200, LOST, '表がない'); for (const x of ['add', 'remove', 'try']) assert.match((await act(k, x, WORD)).text, LOST);
   } finally { console.error = error; }

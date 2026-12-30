@@ -1,4 +1,4 @@
-import { DAY, LIMITS } from '../core/config.ts';
+import { DAY, LIMITS, URGENT } from '../core/config.ts';
 import { randomId } from '../core/crypto.ts';
 import { all, dropFiles, dropped, one, queueStop, rateLimit, run, sendOnce, sendStop, st, SUBJECT, tellOperator, willDropOf } from '../core/db.ts';
 import type { Deps, User } from '../core/deps.ts';
@@ -204,7 +204,7 @@ export async function report(d: Deps, me: string, target: { id: string; name: st
   const id = randomId(), talk = matchId ? (await messages(d, me, matchId, undefined, undefined, LIMITS.evidenceMessages)).map((m) => ({ by: m.mine ? '通報した人' : '相手', at: m.at, text: m.text })) : null;
   await run(d, 'INSERT INTO reports (id,reporter_id,target_id,target_key,target_name,category,detail_enc,evidence_enc,created_at) SELECT ?1,?2,u.id,u.person_key,?4,?5,?6,?7,?8 FROM users u WHERE u.id=?3',
     id, me, target.id, target.name, category, detail ? await d.keys.seal('report:' + id, detail) : null, talk?.length ? await d.keys.seal('evidence:' + id, JSON.stringify(talk)) : null, d.now());
-  await tellOperator(d, '通報が届きました。運営の画面で確かめてください。');
+  const urgent = (URGENT as readonly string[]).includes(category); await tellOperator(d, `${urgent ? '急ぐ' : ''}通報が届きました。運営の画面で確かめてください。`, urgent); // 1件ごとに、すぐ知らせる。間引かない
   return id;
 }
 
