@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { STOP_REASONS } from '../src/core/stop.ts';
 import { leftLabel, MATCH_MS } from '../src/week/rules.ts';
 import { send } from '../src/week/match.ts';
 import { jpeg, kit } from './kit.ts';
@@ -94,7 +95,7 @@ test('W6 退会して同じアドレスで登録し直しても、終わった�
   assert.doesNotMatch((await a.req('/search')).text, /別の名前/); assert.doesNotMatch((await x.req('/search')).text, /別の名前/); assert.doesNotMatch((await b2.req('/search')).text, /あや|なつ/);
 });
 test('W6 運営が止めると、マッチが消え、同じアドレスでは入れない', async () => {
-  const k = await kit(), { a, b, id } = await k.couple(); await a.req(`/report/${id}`, { category: 'そのほか' }); await k.adm(`/admin/reports/${k.q('SELECT id FROM reports')[0].id}`, { do: 'stop' });
+  const k = await kit(), { a, b, id } = await k.couple(); await a.req(`/report/${id}`, { category: 'そのほか' }); await k.adm(`/admin/reports/${k.q('SELECT id FROM reports')[0].id}`, { do: 'stop', why: STOP_REASONS[0] });
   assert.equal((await a.req(`/talk/${id}`)).status, 404); assert.equal((await b.req('/home')).to, '/login'); assert.match((await b.login()).text, /利用できません/);
 });
 test('W7 消えてから30日までは、会話を添えて通報できる。本人たちは会話を読めない', async () => {

@@ -1,3 +1,4 @@
+import type { Context } from 'hono';
 import { HOUR } from './config.ts';
 import type { Bytes } from './crypto.ts';
 export const jstDay = (ms: number) => new Date(ms + 9 * HOUR).toISOString().slice(0, 10);
@@ -9,6 +10,12 @@ export const normalizeEmail = (v: unknown): string | null => {
   const s = String(v ?? '').normalize('NFKC').trim().toLowerCase();
   return s.length <= 254 && /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]+$/.test(s) ? s : null;
 };
+/** このサイトの中の場所だけを返す。ほかは other */
+export const inside = (v: unknown, other: string) => (typeof v === 'string' && /^\/(?!\/)[\w\-/?=&]*$/.test(v) ? v : other);
+/** 操作をした画面の場所 */
+export const cameFrom = (c: Context, other: string) => { const at = URL.parse(c.req.header('referer') ?? ''); return inside(at && at.pathname + at.search, other); };
+/** 画面の中の仕組みが送ってきたか。そのときは、画面を作り直さず、答えだけを返す */
+export const byScript = (c: Context) => c.req.header('accept') === 'application/json';
 /** 18歳以上か。書類の生年月日を、日本時間の今日と比べる */
 export function isAdult(birth: string, now: number): boolean {
   const [y, m, d] = birth.split('-').map(Number), [ty, tm, td] = jstDay(now).split('-').map(Number);

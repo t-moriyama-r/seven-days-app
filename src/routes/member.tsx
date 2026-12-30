@@ -1,14 +1,15 @@
 import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
 import { sessionUser, stageOf } from '../core/auth.ts';
-import { ageOf, cleanJpeg, dayLabel, jstDay, pick, timeLabel } from '../core/util.ts';
+import { ageOf, byScript, cameFrom, cleanJpeg, dayLabel, inside as insideOr, jstDay, pick, timeLabel } from '../core/util.ts';
 import { closedAreas, DAY, DOC_TYPES, LIMITS, OPEN_AREAS, OUTSIDE, REPORT } from '../core/config.ts';
+import { randomId } from '../core/crypto.ts';
 import { all, dropFiles, dropped, kept, one, putFile, rateLimit, readFile, run, st, tellOperator, willDropOf } from '../core/db.ts';
 import type { AppEnv, C, Deps, User } from '../core/deps.ts';
 import { changesSince, TERMS } from '../core/terms.ts';
 import { checkMessage, checkProfile } from '../core/moderation.ts';
 import { CARD, FROM, keepApart, nextCard, visibleCard, VISIBLE, type Card } from '../core/people.ts';
-import { block, end, endedMatch, endedMatches, leave, like, markRead, matchFor, matchWith, messages, met, myMatches, report, send, unread, type Match, type Msg } from '../week/match.ts';
+import { arrived, block, end, endedMatch, endedMatches, leave, like, markRead, matchFor, matchWith, messages, met, myMatches, report, send, unread, type Match, type Msg } from '../week/match.ts';
 import { KEEP_MS, leftLabel, leftPercent, leftShort, WARN_MS } from '../week/rules.ts';
 import { Empty, Face, Flash, Head, Icon, LinkRow, Options, Page, PersonBody, Prog, Ring, Tabs } from '../views/ui.tsx';
 
@@ -22,7 +23,7 @@ const mustAgree = (u: User) => stageOf(u) !== 'basic' && !(u.agreed_terms >= TER
 const SAFETY = /^\/(ended|report\/[^/]+|u\/[^/]+\/report|talk\/[^/]+\/end)$/;
 member.use('*', async (c, next) => {
   const u = await sessionUser(c.get('deps'), c.get('deps').session.read(c));
-  if (!u) return go(c, '/login');
+  if (!u) return byScript(c) ? c.json({ error: 'ログインの期限が切れました。画面を開き直して、ログインしてください。' }, 401) : go(c, '/login');
   c.set('user', u);
   const stage = stageOf(u), path = c.req.path;
   if (/^\/(agree|logout|me\/leave)$/.test(path)) return next();
@@ -48,13 +49,13 @@ const NOT_ALL = 'すべての確認にチェックを入れてください。';
 /** 3つとも同意していれば null、足りなければ画面に出す文。開いたままの古い画面から送られた、前の規約への同意は数えない */
 const lacks = (f: Record<string, unknown>) => (f.terms && f.terms !== String(TERMS) ? '規約が変わりました。もう一度確かめてください。' : f.terms && f.keep === '1' && f.check === '1' ? null : NOT_ALL);
 /** 同意のあとに戻る先。このサイトの中だけ */
-const inside = (v: unknown) => (typeof v === 'string' && /^\/(?!\/)[\w\-/?=&]*$/.test(v) ? v : '/home');
+const inside = (v: unknown) => insideOr(v, '/home');
 /** 規約が変わっていたら、同意の画面へ送る。いた画面を覚えておく */
 function askAgain(c: C) {
   const post = c.req.method === 'POST', path = c.req.path;
   if (/^\/talk\/[^/]+\/new$/.test(path)) return c.body(null, 205); // 開いたままの会話は、書きかけの文がなければ読み直す
-  const at = post ? URL.parse(c.req.header('referer') ?? '') : new URL(c.req.url), to = `/agree?to=${encodeURIComponent(inside(at && at.pathname + at.search))}${post ? '&undone=1' : ''}`;
-  return post && /^\/(start\/age|me\/photo)$/.test(path) ? c.json({ to }) : go(c, to); // 画像は、画面の中の仕組みが送ってくる
+  const at = new URL(c.req.url), to = `/agree?to=${encodeURIComponent(post ? cameFrom(c, '/home') : inside(at.pathname + at.search))}${post ? '&undone=1' : ''}`;
+  return post && (byScript(c) || /^\/(start\/age|me\/photo)$/.test(path)) ? c.json({ to }) : go(c, to); // 画像は、画面の中の仕組みが送ってくる
 }
 const Danger = () => <p class="note">いま危険を感じているときは、先に110番に電話してください。</p>;
 const Agree = (c: C, to: string, error?: string, status: 200 | 400 = 200) => c.html(<Page title="規約が変わりました"><Head title="規約が変わりました" /><main class="pad"><Flash text={error} bad />
@@ -132,14 +133,14 @@ member.get('/start/age', async (c) => {
     <p class="note">画像は確かめたらすぐに消します。長くても72時間で消します。</p></main></Page>);
 });
 member.post('/start/age', async (c) => {
-  const d = c.get('deps'), u = c.get('user'), f = await c.req.parseBody(), type = pick(DOC_TYPES, f.doc_type), img = f.image; const no = (error: string) => c.json({ error }, 400);
+  const d = c.get('deps'), u = c.get('user'), f = await c.req.parseBody(), type = pick(DOC_TYPES, f.doc_type), img = f.image; const no = (error: string, status: 400 | 429 | 500 = 400) => c.json({ error }, status);
   if (stageOf(u) !== 'age') return c.json({ to: '/home' });
   if (!type) return no('書類の種類を選んでください。'); if (!(img instanceof File)) return no('画像を選んでください。');
-  if (!(await rateLimit(d, 'age:' + u.id, 5, 86_400_000))) return no('今日はこれ以上送れません。明日お試しください。');
+  if (!(await rateLimit(d, 'age:' + u.id, 5, 86_400_000))) return no('今日はこれ以上送れません。明日お試しください。', 429);
   const b = cleanJpeg(new Uint8Array(await img.arrayBuffer()), LIMITS.ageImageBytes); if (typeof b === 'string') return no(b);
   const ok = await putFile(d, 'age', b, LIMITS.ageImageHours * 3600, async (key) => { const r = await d.db.batch([st(d, "INSERT INTO age_checks (id,user_id,doc_type,file_key,submitted_at) SELECT ?2,id,?3,?4,?5 FROM users WHERE id=?1 AND status='active'", u.id, key.slice(4), type, key, d.now()), st(d, "UPDATE users SET age_status='pending', seen_at=?2 WHERE id=?1 AND status='active'", u.id, d.now()), kept(d, key)]); return r[0]!.meta.changes === 1; });
   if (ok && (await rateLimit(d, 'tell:age', 1, 3_600_000))) await tellOperator(d, '年齢確認の画像が届きました。72時間以内に、運営の画面で確かめてください。');
-  return ok ? c.json({ to: '/home' }) : no('送れませんでした。もう一度お試しください。');
+  return ok ? c.json({ to: '/home' }) : no('送れませんでした。もう一度お試しください。', 500);
 });
 member.get('/start/status', (c) => (stageOf(c.get('user')) !== 'waiting' ? go(c, '/home') : c.html(<Page title="確認中"><Head title="確認中" /><main class="pad"><Empty title="年齢を確認しています"><p>終わったらメールで知らせます。確認が済むまで、ほかの人は表示されません。</p></Empty><form method="post" action="/logout"><button class="btn line wide">ログアウト</button></form><a class="later" href="/me/leave">退会する</a></main></Page>)));
 
@@ -206,7 +207,8 @@ function lines(ms: Msg[], notes: { at: number; text: string }[], day = '') {
 }
 /** 「会った」の進み具合。開いたままの画面が、これの変化で読み直す */
 const stateOf = (m: Match) => (m.kept_at ? 'kept' : `${m.my_met ? 1 : 0}${m.other_met ? 1 : 0}`);
-async function Room(c: C, error?: string, draft = '') {
+/** no は、この画面から送る1通の番号。送れなかったときは同じ番号のままにして、もう一度送っても1通だけ届くようにする */
+async function Room(c: C, p: { error?: string; draft?: string; no?: string | null; status?: 400 | 429 } = {}) {
   const d = c.get('deps'), u = c.get('user'), id = c.req.param('id')!, now = d.now(), m = await matchFor(d, u.id, id); if (!m) return gone(c, 'このマッチは終わりました', '7日たったか、どちらかが終えたため、会話は表示できません。');
   const before = Number(c.req.query('before')) || undefined, ms = await messages(d, u.id, id, undefined, before), left = m.expires_at === null ? null : m.expires_at - now;
   if (!before) await markRead(d, u.id, id, ms.at(-1)?.at ?? m.last_at);
@@ -217,7 +219,7 @@ async function Room(c: C, error?: string, draft = '') {
         {m.my_met ? <span class="wait">相手を待っています</span> : <form method="post" action={`/talk/${id}/met`} data-confirm={`${m.name}さんと会いましたか。2人とも押すと、このチャットは消えずに残ります。押したことは相手にも見えます。`}><button class="met">会った</button></form>}
         <u><s style={`width:${leftPercent(left).toFixed(1)}%`}></s></u></div>)}
     <main>{ms.length === LIMITS.messagesPerPage ? <a class="older" href={`/talk/${id}?before=${ms[0]!.seq}`}>前のメッセージ</a> : null}<ul class="msgs" data-chat={`/talk/${id}/new`} data-state={stateOf(m)}>{lines(ms, notes)}</ul>{ms.length || before ? null : <p class="first">まだメッセージはありません。会う日を早めに決めるのがおすすめです。</p>}</main>
-    <form class="composer" method="post" action={`/talk/${id}`}><Flash text={error} bad /><textarea name="body" rows={1} maxlength={LIMITS.messageLength} placeholder="メッセージを書く" aria-label="メッセージ" required>{draft}</textarea><button class="sendbtn" aria-label="送る"><Icon n="send" fill /></button></form></Page>, error ? 400 : 200);
+    <form class="composer" method="post" action={`/talk/${id}`}><input type="hidden" name="no" value={p.no ?? randomId()} /><p class="flash bad" role="alert" data-error hidden={!p.error}>{p.error}</p><textarea name="body" rows={1} maxlength={LIMITS.messageLength} placeholder="メッセージを書く" aria-label="メッセージ" required>{p.draft}</textarea><button class="sendbtn" aria-label="送る"><Icon n="send" fill /></button></form></Page>, p.status ?? 200);
 }
 member.get('/talk/:id', (c) => Room(c));
 member.get('/talk/:id/new', async (c) => {
@@ -226,10 +228,12 @@ member.get('/talk/:id/new', async (c) => {
   await markRead(d, u.id, id, ms.at(-1)!.at); return c.html(<>{lines(ms, [], c.req.query('day'))}</>);
 });
 member.post('/talk/:id', async (c) => {
-  const d = c.get('deps'), u = c.get('user'), id = c.req.param('id'), body = text((await c.req.parseBody()).body, LIMITS.messageLength); if (!body) return go(c, `/talk/${id}`);
-  const bad = checkMessage(body); if (bad) return Room(c, bad, body);
-  if (!(await rateLimit(d, 'msg:' + u.id, 30, 60_000))) return Room(c, '続けて送りすぎています。少し待ってください。', body);
-  return (await send(d, u.id, id, body)) ? go(c, `/talk/${id}`) : gone(c, 'このマッチは終わりました', 'メッセージは送られていません。');
+  const d = c.get('deps'), u = c.get('user'), id = c.req.param('id'), f = await c.req.parseBody(), body = text(f.body, LIMITS.messageLength), to = `/talk/${id}`, js = byScript(c), sent = () => (js ? c.json({ to }) : go(c, to)); if (!body) return sent();
+  const no = typeof f.no === 'string' && /^[\w-]{16,64}$/.test(f.no) ? f.no : null, stop = (error: string, status: 400 | 429) => (js ? c.json({ error }, status) : Room(c, { error, draft: body, no, status }));
+  const bad = checkMessage(body); if (bad) return stop(bad, 400);
+  if (!(await rateLimit(d, 'msg:' + u.id, 30, 60_000))) return (await arrived(d, u.id, id, body, no)) ? sent() : stop('続けて送りすぎています。1分ほど待って、もう一度送ってください。', 429);
+  if (await send(d, u.id, id, body, no)) return sent();
+  const title = 'このマッチは終わりました', note = 'メッセージは送られていません。'; return js ? c.json({ error: `${title}。${note}` }, 404) : gone(c, title, note);
 });
 member.post('/talk/:id/met', async (c) => { await met(c.get('deps'), c.get('user').id, c.req.param('id')); return go(c, `/talk/${c.req.param('id')}`); });
 const EndForm = ({ m, children }: { m: Match; children?: Child }) => <form method="post" action={`/talk/${m.id}/end`} data-confirm={`${m.name}さんとのマッチを終えますか。2人の画面から会話が消え、元に戻せません。`}>{children}</form>;
@@ -247,21 +251,21 @@ member.get('/ended', async (c) => {
     {live.length ? <><h2>続いているマッチ</h2><ul class="plain">{live.map((m) => <li><div><b>{m.name}</b></div><div class="actions"><a class="btn line small" href={`/report/${m.id}`}>通報</a><EndForm m={m}><button class="btn line small">終える</button></EndForm></div></li>)}</ul><h2>終わったマッチ</h2></> : null}<p class="note">会話はもう読めません。困ったことがあれば、終わってから30日以内に通報できます。</p>
     {list.length ? <ul class="plain">{list.map((m) => <li><div><b>{m.name}</b><small>{dayLabel(m.ended)}に終了。通報はあと{Math.ceil((m.ended + KEEP_MS - now) / 86_400_000)}日</small></div><a class="btn line small" href={`/report/${m.id}`}>通報</a></li>)}</ul> : <Empty title="終わったマッチはありません" />}</main></Page>);
 });
-const ReportForm = (c: C, p: { action: string; name: string; talk: boolean; ended: boolean; back: string }, error?: string) => c.html(<Page title="通報"><Head title="通報、ブロック" back={p.back} /><main class="pad"><Flash text={error} bad />
-  <form class="form" method="post" action={p.action}><p>{p.name}さんを運営に通報します。だれが通報したかは、相手に伝えません。</p><label for="category">理由</label><Options name="category" all={REPORT} />
-    <label for="detail">くわしい内容(500文字まで、なくてもよい)</label><textarea id="detail" name="detail" rows={4} maxlength={500}></textarea>
-    {p.talk ? <label class="agree"><input type="checkbox" name="talk" value="1" checked /><span>会話を添える。運営は、添えた会話だけを読めます。300通をこえるときは、新しい方から300通を添えます。</span></label> : null}
-    {p.ended ? null : <label class="agree"><input type="checkbox" name="block" value="1" checked /><span>この相手をブロックする。お互いに二度と出なくなります。</span></label>}
+const ReportForm = (c: C, p: { action: string; name: string; talk: boolean; ended: boolean; back: string }, f?: Record<string, unknown>, error?: string, status: 200 | 400 | 429 = 200) => c.html(<Page title="通報"><Head title="通報、ブロック" back={p.back} /><main class="pad"><Flash text={error} bad />
+  <form class="form" method="post" action={p.action}><p>{p.name}さんを運営に通報します。だれが通報したかは、相手に伝えません。</p><label for="category">理由</label><Options name="category" all={REPORT} value={pick(REPORT, f?.category)} />
+    <label for="detail">くわしい内容(500文字まで、なくてもよい)</label><textarea id="detail" name="detail" rows={4} maxlength={500}>{text(f?.detail, 500)}</textarea>
+    {p.talk ? <label class="agree"><input type="checkbox" name="talk" value="1" checked={!f || f.talk === '1'} /><span>会話を添える。運営は、添えた会話だけを読めます。300通をこえるときは、新しい方から300通を添えます。</span></label> : null}
+    {p.ended ? null : <label class="agree"><input type="checkbox" name="block" value="1" checked={!f || f.block === '1'} /><span>この相手をブロックする。お互いに二度と出なくなります。</span></label>}
     <button class="btn wide danger">通報する</button></form>
-  <Danger /></main></Page>, error ? 400 : 200);
+  <Danger /></main></Page>, status);
 async function reportPage(c: C, submit: boolean) {
   const d = c.get('deps'), u = c.get('user'), id = c.req.param('id')!, byMatch = c.req.path.startsWith('/report/');
   const live = byMatch ? await matchFor(d, u.id, id) : null, old = byMatch && !live ? await endedMatch(d, u.id, id) : null, card = byMatch ? null : await visibleCard(d, u.id, id);
   const target = live ?? old; if (!target && !card) return gone(c);
   const who = target ? { id: target.other, name: target.name } : { id: card!.id, name: card!.nickname }, p = { action: c.req.path, name: who.name, talk: !!target, ended: !!old, back: old ? '/ended' : live ? `/talk/${id}` : '/search' };
   if (!submit) return ReportForm(c, p);
-  const f = await c.req.parseBody(), cat = pick(REPORT, f.category); if (!cat) return ReportForm(c, p, '理由を選んでください。');
-  if (!(await rateLimit(d, 'report:' + u.id, 10, 86_400_000))) return ReportForm(c, p, '今日はこれ以上通報できません。');
+  const f = await c.req.parseBody(), cat = pick(REPORT, f.category); if (!cat) return ReportForm(c, p, f, '理由を選んでください。', 400);
+  if (!(await rateLimit(d, 'report:' + u.id, 10, 86_400_000))) return ReportForm(c, p, f, '今日はこれ以上通報できません。明日、もう一度お試しください。', 429);
   await report(d, u.id, who, target && f.talk === '1' ? id : null, cat, text(f.detail, 500));
   if (f.block === '1' && !old) await block(d, u.id, who.id);
   return c.html(<Page title="受け付けました"><Head title="受け付けました" /><main class="pad"><Empty title="通報を受け付けました"><p>運営が確かめます。</p><a class="btn line" href="/talk">チャットの一覧へ</a></Empty></main></Page>);
@@ -291,13 +295,13 @@ member.get('/me/photo', async (c) => { const u = c.get('user'), ph = await myPho
   <form class="form" data-photo="/me/photo"><label class="btn line filebtn" for="photo_file"><Icon n="camera" />写真を選ぶ<input type="file" id="photo_file" accept="image/jpeg,image/png,image/webp" /></label><div class="maskbox" hidden><canvas></canvas></div><p class="flash bad" data-error hidden></p><button class="btn wide" disabled>この写真を送る</button></form><p class="note">運営が確かめてから公開します。撮影した場所などの記録は、送る前に取り除きます。</p></main></Page>); });
 member.post('/me/photo', async (c) => {
   const d = c.get('deps'), u = c.get('user'), img = (await c.req.parseBody()).image; if (!(img instanceof File)) return c.json({ error: '写真を選んでください。' }, 400);
-  if (!(await rateLimit(d, 'photo:' + u.id, 10, 86_400_000))) return c.json({ error: '今日はこれ以上送れません。' }, 400);
+  if (!(await rateLimit(d, 'photo:' + u.id, 10, 86_400_000))) return c.json({ error: '今日はこれ以上送れません。明日お試しください。' }, 429);
   const b = cleanJpeg(new Uint8Array(await img.arrayBuffer()), LIMITS.photoBytes); if (typeof b === 'string') return c.json({ error: b }, 400);
   const ok = await putFile(d, 'photo', b, undefined, async (key) => {
     const r = await d.db.batch([willDropOf(d, u.id, false), st(d, "INSERT INTO photos (user_id,file_key,created_at) SELECT id,?2,?3 FROM users WHERE id=?1 AND status='active' ON CONFLICT(user_id) DO UPDATE SET file_key=?2, status='pending', created_at=?3", u.id, key, d.now()), kept(d, key)]);
     if (r[1]!.meta.changes !== 1) return false; await dropFiles(d, dropped(r[0])); return true;
   });
-  return ok ? c.json({ to: '/me/photo' }) : c.json({ error: '送れませんでした。' }, 500);
+  return ok ? c.json({ to: '/me/photo' }) : c.json({ error: '送れませんでした。もう一度お試しください。' }, 500);
 });
 member.get('/me/leave', (c) => c.html(<Page title="退会"><Head title="退会" back="/home" /><main class="pad"><ul class="notes"><li>すべてのマッチが、相手の画面からもすぐに消えます。</li><li>プロフィール、写真、メールアドレスはすぐに消します。</li><li>会話は、通報に備えて30日だけ残し、そのあと完全に消します。</li><li>1年以内に同じアドレスで登録し直しても、一度マッチした相手は出ません。</li></ul>
   <form method="post" action="/me/leave" data-confirm="退会しますか。元に戻せません。"><button class="btn wide danger">退会する</button></form></main></Page>));

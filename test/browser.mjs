@@ -8,7 +8,8 @@ const WIDTHS = [320, 375, 430], SHOTS = '.tmp/shots', HOUR = 3_600_000, ABOUT = 
 /** 見出しの抜けは axe では「ほどほど」の扱いなので、名前を挙げて失敗にする */
 const HEADINGS = ['page-has-heading-one', 'heading-order', 'empty-heading'];
 const empty = () => ({ wide: [], tiny: [], small: new Set(), axe: [] }), found = empty(), errors = [], mails = [], seen = [];
-let app, chrome;
+/** わざと断られるところを確かめている間だけ true */
+let app, chrome, refusing = false;
 
 /** はみ出しているものと、押すところの大きさを集める。画面の中で動く */
 function measure(width) {
@@ -52,7 +53,7 @@ const open = (g, path) => g.goto(app.origin + path);
 const has = async (g, re) => assert.match(await g.evaluate(() => document.body.innerText), re);
 async function person() {
   const g = await (await chrome.createBrowserContext()).newPage(); await g.setViewport({ width: 375, height: 700, isMobile: true, hasTouch: true });
-  g.on('pageerror', (e) => errors.push(`${g.url()} ${e.message}`)); g.on('console', (m) => { if (m.type() === 'error' && !/status of (400|404)/.test(m.text())) errors.push(`${g.url()} ${m.text()}`); });
+  g.on('pageerror', (e) => errors.push(`${g.url()} ${e.message}`)); g.on('console', (m) => { if (m.type() === 'error' && !(refusing ? /status of (400|403|404|405|413|429|500)|ERR_INTERNET_DISCONNECTED/ : /status of (400|404)/).test(m.text())) errors.push(`${g.url()} ${m.text()}`); });
   return g;
 }
 async function login(g, email, before) {
@@ -74,7 +75,8 @@ async function join(g, email, name, gender, shots) {
   await fill(g, { 'ニックネーム(10文字まで)': name, '仕事(12文字まで)': 'インテリアデザイナー見習', '自己紹介(200文字まで)': ABOUT }); await next(g, '次へ');
   await see('年齢確認'); await fill(g, { 書類の種類: '運転免許証' }); await (await g.$('#doc_file')).uploadFile('.tmp/card.jpg'); const cv = await g.waitForSelector('canvas', { visible: true });
   await cv.scrollIntoView(); const r = await cv.boundingBox(); await g.mouse.move(r.x + 20, r.y + 20); await g.mouse.down(); await g.mouse.move(r.x + 150, r.y + 60, { steps: 3 }); await g.mouse.up();
-  await see('年齢確認の画像'); await next(g, 'この画像を送る'); await see('年齢の確認中');
+  await see('年齢確認の画像'); await g.evaluate(() => { const real = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = (ms) => { sessionStorage.setItem('wait', ms); return real(ms); }; });
+  await next(g, 'この画像を送る'); assert.ok((await g.evaluate(() => Number(sessionStorage.getItem('wait')))) > 30_000, '画像の送信を、文と同じ30秒で打ち切っています'); await see('年齢の確認中');
 }
 before(async () => {
   mkdirSync(SHOTS, { recursive: true }); const pics = JSON.parse(readFileSync('demo/pics.json', 'utf8')); // 架空の書類と人の絵
@@ -90,7 +92,38 @@ const none = (list) => assert.ok(!list.length, `${list.length}件\n${list.join('
 /** 途中で止まったときに、見ていない画面を「問題なし」にしない */
 const all = () => assert.equal(seen.at(-1), '運営の操作の記録', `最後の画面まで進んでいません(${seen.length}枚目「${seen.at(-1)}」まで)`);
 
-test('B1 登録からマッチ、メッセージ、「会った」までを、読み上げの名前を手がかりに進められる', { timeout: 240_000 }, async () => {
+/** 送れなかった理由が出て、書いた文が残っていること */
+const stays = async (g, re, text) => { await g.waitForSelector('[data-error]:not([hidden])', { timeout: 5000 }); assert.match(await g.$eval('[data-error]', (x) => x.textContent), re); assert.equal(await g.$eval('.composer textarea', (x) => x.value), text); };
+const count = async () => (await app.db.prepare('SELECT COUNT(*) AS n FROM messages').first()).n;
+/** 通信が切れても、書いた文が残り、もう一度送ると1通だけ届く */
+async function resend(g) {
+  const n = await count(), hi = '日曜の午後はどうですか。'; refusing = true;
+  await g.setOfflineMode(true); await fill(g, { メッセージ: hi }); await press(g, '送る'); await stays(g, /通信が切れました。もう一度送ってください/, hi); await look(g, 'チャット、通信が切れたとき'); assert.equal(await count(), n);
+  // つながったが、届いたあとの返事だけが途切れる
+  await g.setOfflineMode(false); await g.evaluate(() => { const real = window.fetch; window.fetch = async (...x) => { window.fetch = real; await real(...x); throw new TypeError('Failed to fetch'); }; }); await press(g, '送る'); await stays(g, /通信が切れました/, hi); assert.equal(await count(), n + 1);
+  await next(g, '送る'); await has(g, /日曜の午後はどうですか/); assert.equal(await count(), n + 1); assert.equal(await g.$eval('.composer textarea', (x) => x.value), '');
+  // 続けて2回押す
+  await fill(g, { メッセージ: '駅で会いましょう' }); await Promise.all([g.waitForNavigation(), g.$eval('.sendbtn', (x) => { x.click(); x.click(); })]); assert.equal(await count(), n + 2);
+  // 送りすぎ
+  await app.db.prepare("UPDATE rate_limits SET n=99 WHERE k LIKE 'msg:%'").run(); await fill(g, { メッセージ: 'もう1通' }); await press(g, '送る'); await stays(g, /続けて送りすぎています/, 'もう1通'); await look(g, 'チャット、送りすぎたとき'); await app.db.prepare("DELETE FROM rate_limits WHERE k LIKE 'msg:%'").run();
+  // JavaScriptを使わない人が、続けて2回押す
+  const plain = await g.browserContext().newPage(); await plain.setJavaScriptEnabled(false); await plain.goto(g.url()); await fill(plain, { メッセージ: '改札の前にいます' }); const form = await plain.$eval('.composer', (f) => ({ url: f.action, body: new URLSearchParams(new FormData(f)).toString() }));
+  await next(plain, '送る'); await has(plain, /改札の前にいます/); assert.equal(await count(), n + 3);
+  assert.equal(await g.evaluate(async ({ url, body }) => (await fetch(url, { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } })).status, form), 200); assert.equal(await count(), n + 3); await plain.close();
+  await g.reload(); refusing = false;
+}
+/** 断られたときの画面。どれもアプリの見た目で、次に押すところが1つある */
+async function refused(g) {
+  refusing = true; const sees = async (status, title, text) => { assert.equal((await status).status(), Number(title.slice(0, 3))); await has(g, text); assert.equal((await g.$$('a,button')).length, 1); await look(g, title); };
+  const post = (action, value) => Promise.all([g.waitForNavigation(), g.evaluate((action, value) => { const f = document.createElement('form'), i = document.createElement('input'); f.method = 'post'; f.action = action; i.name = 'x'; i.value = value; f.append(i); document.body.append(f); f.submit(); }, action, value)]).then(([r]) => r);
+  await g.goto('data:text/html,<title>x</title>'); await sees(post(`${app.origin}/me/leave`, ''), '403の画面', /ほかのサイトからは操作できません/);
+  await g.setRequestInterception(true); g.once('request', (r) => { void r.continue({ method: 'PUT' }); g.on('request', (x) => x.isInterceptResolutionHandled() || x.continue()); }); await sees(open(g, '/me'), '405の画面', /この操作はできません/); g.removeAllListeners('request'); await g.setRequestInterception(false);
+  await open(g, '/me/edit'); await sees(post('/me/edit', 'x'.repeat(1_100_000)), '413の画面', /送る内容が大きすぎます/); await next(g, '前の画面へ'); assert.match(g.url(), /\/me\/edit$/);
+  await app.db.prepare('ALTER TABLE passes RENAME TO passes_off').run(); await sees(open(g, '/search'), '500の画面', /処理できませんでした/); await app.db.prepare('ALTER TABLE passes_off RENAME TO passes').run(); await next(g, 'もう一度開く'); await has(g, /これで全員です/);
+  refusing = false;
+}
+
+test('B1 登録からマッチ、メッセージ、「会った」までを、読み上げの名前を手がかりに進められる', { timeout: 240_000 }, async (t) => {
   const [a, b, out, admin] = [await person(), await person(), await person(), await person()];
   await join(a, 'a@example.test', 'さくらもちだいすきこ', '女性', true); await join(b, 'b@example.test', 'けんた', '男性', false);
   // 首都圏の外の人
@@ -109,7 +142,8 @@ test('B1 登録からマッチ、メッセージ、「会った」までを、�
   // 会話。切れ目のない長い文字も混ぜる
   await next(b, 'メッセージを送る'); await look(b, 'まだ話していないチャット'); await fill(b, { メッセージ: 'はじめまして。土曜の午後、どこかでお茶しませんか。' }); await next(b, '送る');
   await open(a, '/talk'); await look(a, 'チャットの一覧'); await nextOn(a, '.talks a'); await has(a, /お茶しませんか/); await fill(a, { メッセージ: `ここはどうですか。https://example.test/${'a'.repeat(120)}` }); await next(a, '送る'); await look(a, 'チャット');
-  await fill(a, { メッセージ: '必ず儲かる話を紹介します' }); await next(a, '送る'); await look(a, '送れない文');
+  await fill(a, { メッセージ: '必ず儲かる話を紹介します' }); await press(a, '送る'); await stays(a, /送れません/, '必ず儲かる話を紹介します'); await look(a, '送れない文');
+  await t.test('B6 通信が切れても書いた文が残り、もう一度送っても、2回押しても、1通だけ届く', () => resend(a));
   await press(a, '会った'); await look(a, '「会った」の確認'); await next(a, '進む'); await look(a, '1人だけ「会った」');
   await app.db.prepare('UPDATE matches SET expires_at=?').bind(Date.now() + 5 * HOUR).run();
   await open(b, '/talk'); await look(b, 'チャットの一覧、残りわずか'); await nextOn(b, '.talks a'); await look(b, 'チャット、残りわずか'); await press(b, '会った'); await next(b, '進む'); await has(b, /このチャットは残ります/); await look(b, '残ったチャット'); await open(b, '/talk'); await look(b, 'チャットの一覧、会った相手');
@@ -122,8 +156,9 @@ test('B1 登録からマッチ、メッセージ、「会った」までを、�
   await open(admin, '/admin/reports'); await look(admin, '運営の通報'); await next(admin, '確かめる'); await look(admin, '運営の通報の中身');
   // そのほか
   for (const [path, title] of [['/terms', '利用規約'], ['/privacy', 'プライバシーポリシー'], ['/nothing', 'ないページ'], ['/me', 'マイページ'], ['/me/edit', 'プロフィールの変更'], ['/me/leave', '退会']]) { await open(b, path); await look(b, title); }
+  await t.test('B7 403、405、413、500の画面が、アプリの見た目で、次に押すところを1つ示す', () => refused(b));
   // 停止、停止を解く、操作の記録
-  await open(admin, '/admin/members'); await look(admin, '運営の止めている会員、いない'); await open(admin, '/admin/reports'); await next(admin, '確かめる'); await next(admin, 'この会員を止める');
+  await open(admin, '/admin/members'); await look(admin, '運営の止めている会員、いない'); await open(admin, '/admin/reports'); await next(admin, '確かめる'); await fill(admin, { 本人に知らせる理由: '勧誘や営業をしたため' }); await next(admin, 'この会員を止める');
   await open(admin, '/admin/members'); await look(admin, '運営の止めている会員'); await next(admin, '停止を解く'); await look(admin, '運営の停止を解く画面'); await fill(admin, { 停止を解く理由: '申し出を確かめ、間違いと分かったため' }); await press(admin, '停止を解く'); await look(admin, '運営の停止を解く確認'); await next(admin, '進む'); await has(admin, /停止を解きました/);
   await open(admin, '/admin/log'); await has(admin, /理由: 申し出を確かめ/); await look(admin, '運営の操作の記録');
   assert.deepEqual(errors, []);

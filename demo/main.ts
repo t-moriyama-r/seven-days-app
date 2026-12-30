@@ -41,7 +41,7 @@ class Pane {
     this.stop(); const doc = new DOMParser().parseFromString(html, 'text/html'), b = document.createElement('div'), st = document.createElement('style'); b.className = 'body ' + doc.body.className; for (const n of [...doc.body.childNodes]) b.appendChild(n);
     for (const i of b.querySelectorAll<HTMLImageElement>('img[src^="/"]')) { const p = i.getAttribute('src')!; i.removeAttribute('src'); void this.req(p).then(async (x) => { if (x.ok) i.src = URL.createObjectURL(await x.blob()); }); }
     st.textContent = sheet; this.root.replaceChildren(); this.root.appendChild(st); this.root.appendChild(b); this.host.scrollTop = 0; this.samples();
-    this.stop = start(this.root, { post: async (u, d) => this.req(u, { method: 'POST', body: d }), get: async (u) => this.req(u), go: (u) => void this.show(u).then(others) });
+    this.stop = start(this.root, { post: async (u, d) => this.req(u, { method: 'POST', body: d, headers: { Accept: 'application/json' } }), get: async (u) => this.req(u), go: (u) => void this.show(u).then(others) });
     if (b.querySelector('.msgs')) requestAnimationFrame(() => { this.host.scrollTop = this.host.scrollHeight; }); bar();
   }
   refresh = () => this.show(this.url);
