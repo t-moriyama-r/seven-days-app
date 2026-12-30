@@ -13,9 +13,9 @@ export const queueTalk = (d: Deps, matchId: string, from: string) => st(d, put('
 
 const mine = (u: string, now: string) => `matches m WHERE (m.a_id=${u} OR m.b_id=${u}) AND ${alive(now)}`;
 /** 続いているマッチに、まだ読んでいないメッセージがあるか */
-const UNREAD = (u: string, now: string) => `EXISTS (SELECT 1 FROM ${mine(u, now)} AND m.last_sender<>${u} AND m.last_at>CASE WHEN m.a_id=${u} THEN m.a_read_at ELSE m.b_read_at END)`;
+const UNREAD = (u: string, now: string, more = '') => `EXISTS (SELECT 1 FROM ${mine(u, now)} AND m.last_sender<>${u} AND m.last_at>CASE WHEN m.a_id=${u} THEN m.a_read_at ELSE m.b_read_at END ${more})`;
 /** SQL: q の行を、いまも知らせてよいか。終わったマッチと、もう読んだメッセージのことは知らせない */
-const WANTED = `CASE WHEN q.kind='match' THEN EXISTS (SELECT 1 FROM ${mine('q.user_id', '?1')} AND m.created_at>=q.since) ELSE ${UNREAD('q.user_id', '?1')} END`;
+const WANTED = `CASE WHEN q.kind='match' THEN EXISTS (SELECT 1 FROM ${mine('q.user_id', '?1')} AND m.created_at>=q.since) ELSE ${UNREAD('q.user_id', '?1', 'AND m.last_at>=q.since')} END`;
 /** チャットの一覧を見た。並べる前に消すので、そのあとに届いた分は、また知らせる */
 export const seenAll = (d: Deps, me: string) => run(d, 'DELETE FROM news_queue WHERE user_id=?', me);
 /** チャットを読んだ。ほかに読んでいないものがなければ、もう知らせない */
@@ -37,7 +37,7 @@ export async function sendNews(d: Deps, max: number): Promise<number> {
     if (!(await rateLimit(d, today(d), LIMITS.newsMailsPerDay, DAY))) break; // 残りは、日が変わるか、24時間たって消えるまで待つ
     const unused = () => run(d, 'UPDATE rate_limits SET n=n-1 WHERE k=?', today(d));
     // 一緒に送るのは、時刻が来た分と、起きてから10分待っているだけの分。やり直しのときは、前と同じ番号で同じ文になるように、前に試した分だけにする
-    const rows = await all<{ kind: 'match' | 'talk'; id: string; email_enc: string }>(d, `UPDATE news_queue AS q SET tries=tries+1, next_at=?1+60000*MIN(60, 5<<tries) WHERE user_id=?2 AND (next_at<=?1 OR next_at<=since+${WAIT}) AND ${WANTED}
+    const rows = await all<{ kind: 'match' | 'talk'; id: string; email_enc: string }>(d, `UPDATE news_queue AS q SET tries=tries+1, next_at=?1+60000*MIN(60, 5<<MIN(tries,4)) WHERE user_id=?2 AND (next_at<=?1 OR (next_at<=since+${WAIT} AND (kind='match' OR EXISTS (SELECT 1 FROM users WHERE id=?2 AND news_at+${DAY}<=?1)))) AND ${WANTED}
       AND EXISTS (SELECT 1 FROM news_queue x WHERE x.user_id=?2 AND x.next_at<=?1) AND (tries>0 OR NOT EXISTS (SELECT 1 FROM news_queue x WHERE x.user_id=?2 AND x.tries>0))
       RETURNING kind, id, (SELECT email_enc FROM users WHERE id=user_id) AS email_enc`, now, u);
     if (!rows.length) { await unused(); continue; } // ほかの回が先に送ったか、本人が見たか、止めた

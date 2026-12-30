@@ -86,6 +86,18 @@ test('V14 マッチのお知らせと重なっても、送っている間に次�
   const s = await talking(), ok = s.k.deps.mailer.send; let once = true; await say(s.b, s.id); s.k.deps.mailer.send = async (m) => { await ok(m); if (once) { once = false; await s.a.req(`/talk/${s.id}`); s.k.tick(1000); await say(s.b, s.id, 'すぐ次の文'); } };
   await pass(s.k, WAIT); for (let i = 0; i < 23; i++) await pass(s.k, s.k.HOUR); assert.equal(s.k.mails.length, 1); await pass(s.k, s.k.HOUR); assert.equal(s.k.mails.length, 2);
 });
+test('V14 メッセージのお知らせから24時間になる直前に、マッチと次のメッセージが続いても、早く出さない', async () => {
+  const { k, a, b, id } = await talking(); await say(b, id); await pass(k, WAIT); const at = k.clock.t; await a.req(`/talk/${id}`); const c = await k.person('男性', 'そうた'); k.clock.t = at + k.DAY - 15 * MIN; await k.match(a, c); k.tick(6 * MIN); await say(b, id, '次の文'); k.mails.length = 0;
+  await pass(k, 4 * MIN); assert.deepEqual(to(k, a), ['マッチ']); await pass(k, 6 * MIN); assert.deepEqual(to(k, a), ['マッチ', 'メッセージ']);
+});
+test('V13 前に知らせた古いメッセージを、終わったマッチのメッセージをきっかけに、もう一度知らせない', async () => {
+  const { k, a, b, id } = await talking(), c = await k.person('男性', 'そうた'), other = await k.match(a, c); await a.req('/talk'); await say(c, other); await pass(k, WAIT); await a.req('/talk'); k.mails.length = 0;
+  await pass(k, 25 * k.HOUR); await say(b, id); await b.req(`/talk/${id}/end`, {}); await pass(k, WAIT); assert.deepEqual(to(k, a), []); assert.equal(queue(k).length, 0);
+});
+test('V9 新しい分が来続けて何日も失敗しても、間は1時間までで、直れば届く', async () => {
+  const { k, a, b, id } = await talking(), ok = k.deps.mailer.send; let tried = 0; k.deps.mailer.send = async () => { tried++; throw new Error('止まっています'); }; await say(b, id);
+  for (let i = 0; i < 4 * 24; i++) { if (i % 12 === 0) await say(b, id, `${i}`); await pass(k, k.HOUR); } const n = tried; for (let i = 0; i < 6; i++) await pass(k, 5 * MIN); assert.ok(tried - n <= 1); assert.ok(queue(k)[0].next_at > 0); k.deps.mailer.send = ok; await pass(k, k.HOUR); assert.deepEqual(to(k, a), ['メッセージ']);
+});
 test('V15 届いたのに失敗と見えたときも、やり直しは同じ番号と同じ文にする。増えた分は、そのあとに送る', async () => {
   const { k, a, b, id } = await start(), sent: Mail[] = []; let lost = true; k.deps.mailer.send = async (m) => { sent.push(m); if (lost) throw new Error('時間切れ'); };
   await pass(k, WAIT); await say(b, id); lost = false; await pass(k, 5 * MIN); assert.equal(sent.length, 2); assert.deepEqual(sent[0], sent[1]); await pass(k, 5 * MIN); assert.equal(sent.length, 3); assert.match(sent[2]!.text, TALK); assert.doesNotMatch(sent[2]!.text, MATCH); assert.equal(sent[2]!.to, a.email);
