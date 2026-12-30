@@ -1,6 +1,7 @@
 import { config, DAY, HOUR, isOpen, LIMITS, OPEN_AREAS, REGIONS } from './config.ts';
 import { all, one, OPERATOR_SUBJECT, queueMail, rateLimit, run, st } from './db.ts';
 import { MailRefused, type Deps } from './deps.ts';
+import { signup } from './signup.ts';
 // 首都圏の外で待っている人に、地域が開いたことを知らせる。運営が画面から始め、定期処理が少しずつ送る
 
 /** 始めたのに、いまは送る予定がない人。断られた、24時間送れなかった、地域が閉じ直された、控えから戻した、のどれか */
@@ -34,7 +35,9 @@ export async function sendOpened(d: Deps, max: number): Promise<void> {
   await run(d, 'UPDATE waitlist SET next_at=NULL WHERE next_at IS NOT NULL AND (area NOT IN (SELECT value FROM json_each(?2)) OR (next_at<=?1 AND tries>0 AND first_at<=?3))', now, open, old);
   if (max <= 0 || (await one(d, 'SELECT 1 FROM rate_limits WHERE k=? AND n>=? AND expires_at>?', MISS, LIMITS.openMissesPerHour, now))) return;
   const today = `open:${new Date(now).toISOString().slice(0, 10)}`; // メール会社の1日と同じく、UTCの日付で数える
-  for (const { email_hash: h } of await all<{ email_hash: string }>(d, `SELECT email_hash FROM waitlist WHERE ${due} ORDER BY next_at LIMIT ?3`, now, open, max)) {
+  const list = await all<{ email_hash: string }>(d, `SELECT email_hash FROM waitlist WHERE ${due} ORDER BY next_at LIMIT ?3`, now, open, max);
+  if (list.length && (await signup(d)).stopped) return; // 「登録できます」と知らせても登録できないので、受け付けを始めるまで待つ
+  for (const { email_hash: h } of list) {
     if (!(await rateLimit(d, today, LIMITS.openMailsPerDay, DAY))) break;
     // メール会社が番号を覚えている24時間は同じものを使い、もう届いていた人にも2回は届かないようにする。間は5分から広がって、長くて1時間
     const w = (await d.db.batch<{ area: string; email_enc: string; notice_id: string }>([

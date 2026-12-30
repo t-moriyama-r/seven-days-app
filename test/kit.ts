@@ -12,13 +12,13 @@ import { housekeeping } from '../src/cron.ts';
 export const jpeg = (marker = 0xdb) => { const b = new Uint8Array(400); b.set([0xff, 0xd8, 0xff, marker, 0, 12, 71, 80, 83, 58, 51, 53, 46, 55, 49, 57, 0xff, 0xda, 0, 2]); b.set([0xff, 0xd9], 398); return new File([b], 'a.jpg', { type: 'image/jpeg' }); };
 type Form = Record<string, string | File>;
 export async function kit() {
-  const e = nodeEngine(schema), mails: Mail[] = [], clock = { t: Date.parse('2027-02-10T03:00:00Z') }, client = { ip: '192.0.2.1' }, files = new MemoryFiles(() => clock.t), keys = await Keys.from('test-secret-test-secret-test-secret');
+  const e = nodeEngine(schema), mails: Mail[] = [], later: Promise<unknown>[] = [], clock = { t: Date.parse('2027-02-10T03:00:00Z') }, client = { ip: '192.0.2.1' }, files = new MemoryFiles(() => clock.t), keys = await Keys.from('test-secret-test-secret-test-secret');
   let sess: { token?: string } = {}, isAdmin = false;
-  const deps: Deps = { client: () => client.ip, operator: 'owner@example.test', db: d1(e), files, keys, now: () => clock.t, mailer: { send: async (m) => void mails.push(m) }, session: { read: () => sess.token, write: (_c, t) => { sess.token = t; }, clear: () => { delete sess.token; } }, admin: async () => (isAdmin ? 'owner' : null) };
+  const deps: Deps = { client: () => client.ip, later: (_c, work) => void later.push(work), operator: 'owner@example.test', db: d1(e), files, keys, now: () => clock.t, mailer: { send: async (m) => void mails.push(m) }, session: { read: () => sess.token, write: (_c, t) => { sess.token = t; }, clear: () => { delete sess.token; } }, admin: async () => (isAdmin ? 'owner' : null) };
   const app = createApp(() => deps);
   const call = async (path: string, form?: Form, headers: Record<string, string> = {}) => {
     let init: RequestInit = { headers }; if (form) { const f = new FormData(); for (const [k, v] of Object.entries(form)) f.append(k, v as string); init = { method: 'POST', body: f, headers }; }
-    const r = await app.request('https://app.test' + path, init); return { status: r.status, to: r.headers.get('location'), headers: r.headers, text: r.headers.get('content-type')?.startsWith('image/') ? '(画像)' : await r.text() };
+    const r = await app.request('https://app.test' + path, init), out = { status: r.status, to: r.headers.get('location'), headers: r.headers, text: r.headers.get('content-type')?.startsWith('image/') ? '(画像)' : await r.text() }; await Promise.all(later.splice(0)); return out;
   };
   const q = (sql: string, ...p: any[]) => e.db.prepare(sql).all(...p) as any[];
   class Person {

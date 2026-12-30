@@ -74,7 +74,7 @@ async function advance(ms: number) {
 }
 async function boot() {
   const db = new (await initSqlJs()).Database(); db.exec('PRAGMA foreign_keys=ON'); db.exec(schema); offset = 0; mails = [];
-  deps = { db: d1(engine(db)), files: new MemoryFiles(() => now()), keys: await Keys.from(randomId(32)), now, session: null as any, admin: async () => null, client: () => 'demo', operator: 'unei@example.com', mailer: { send: async (m) => { mails.push({ ...m, at: now() }); } } };
+  deps = { db: d1(engine(db)), files: new MemoryFiles(() => now()), keys: await Keys.from(randomId(32)), now, session: null as any, admin: async () => null, client: () => 'demo', later: () => {}, operator: 'unei@example.com', mailer: { send: async (m) => { mails.push({ ...m, at: now() }); } } };
   const s = await seed(deps, pics); deps.now = now; mails = []; await beat(deps);
   for (const k of ['misaki', 'kenta']) (panes[k] ??= new Pane(k, '/talk', $('#p-' + k))).reset(s.sessions[k], `/talk/${s.main}`);
   (panes.fresh ??= new Pane('fresh', '/', $('#p-fresh'))).reset(); (panes.admin ??= new Pane('admin', '/admin', $('#p-admin'))).reset(); await setView('two');
