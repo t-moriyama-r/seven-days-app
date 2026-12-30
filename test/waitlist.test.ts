@@ -6,7 +6,7 @@ import { MailRefused, type Mail } from '../src/core/deps.ts';
 import { sendOpened, startOpened } from '../src/core/waitlist.ts';
 import { kit } from './kit.ts';
 
-const MIN = 60_000, first = OPEN_AREAS.length, open = (...areas: string[]) => void (OPEN_AREAS as string[]).push(...areas.flatMap((x) => REGIONS[x] ?? [x]));
+const MIN = 60_000, TOLD = /送れずに止まっている人が(\d+)人/, first = OPEN_AREAS.length, open = (...areas: string[]) => void (OPEN_AREAS as string[]).push(...areas.flatMap((x) => REGIONS[x] ?? [x]));
 afterEach(() => { (OPEN_AREAS as string[]).length = first; });
 /** 待っている人とメール会社の代わり。fail の間は送れず、tried に頼んだ回数を残す */
 async function setup(...areas: string[]) {
@@ -63,7 +63,7 @@ test('O8 定期処理が重なっても、続けて押しても、1人に1回だ
 test('O9 24時間たっても送れなかった人は、消えずに止まり、運営に知らせる。もう一度始めると届く', async () => {
   const k = await setup('関西'); open('関西'); await k.press(); k.box.fail = new Error('止まっています'); for (let i = 0; i < 26 * 12; i++) { k.tick(5 * MIN); await k.cron(); }
   const n = k.box.tried.filter((m) => /登録できる/.test(m.text)).length; assert.ok(n > 10 && n < 40, String(n)); const w = k.list()[0]; assert.equal(w.next_at, null); assert.ok(w.email_enc);
-  assert.match((await k.adm('/admin/waitlist')).text, /1人は送れずに止まっています/); k.box.fail = null; k.tick(k.HOUR); await k.cron(); assert.equal(k.news().length, 0); assert.ok(k.mails.some((m) => m.to === 'owner@example.test' && /送れなかった人がいます/.test(m.text)));
+  assert.match((await k.adm('/admin/waitlist')).text, /1人は送れずに止まっています/); k.box.fail = null; k.tick(k.HOUR); await k.cron(); assert.equal(k.news().length, 0); assert.ok(k.mails.some((m) => m.to === 'owner@example.test' && TOLD.test(m.text)));
   const old = k.box.tried[0]!.id; await k.press(); await k.cron(); assert.equal(k.news().length, 1); assert.notEqual(k.news()[0]!.id, old); assert.equal(k.list().length, 0); // メール会社が番号を忘れたあとなので、新しい番号にする
 });
 test('O10 メール会社に断られた人も消さずに止める。24時間のうちに始め直すときは、同じ番号を使う', async () => {
@@ -82,4 +82,33 @@ test('O12 操作の記録には、地域と始めた人だけを残す。どこ�
   try { k.box.fail = new Error('w0@example.test'); await k.cron(); k.box.fail = new MailRefused('w1@example.test'); await sendOpened(k.deps, 9); } finally { console.error = log; }
   assert.deepEqual(logs, ['open mail failed', 'open mail refused']); const rows = k.q("SELECT * FROM audit_log WHERE action='area_open'"); assert.deepEqual(rows.map((r) => [r.actor, r.target, r.note]), [['owner', '関西', null]]);
   assert.match((await k.adm('/admin/log')).text, /地域が開いたことを知らせ始めた<\/b><small>[^<]*、owner、関西</); assert.doesNotMatch(JSON.stringify([k.q('SELECT * FROM audit_log'), k.list(), k.q('SELECT * FROM mail_queue')]), /example\.test/);
+});
+test('O13 全員が断られて、運営あてのメールも届かない間は、運営の「はじめ」に人数が赤く出る。残る間は半日ごとにも知らせる', async () => {
+  const k = await setup('関西', '関西', '関西'), home = async () => (await k.adm('/admin')).text, told = () => k.mails.filter((m) => m.to === 'owner@example.test' && TOLD.test(m.text)); open('関西'); assert.doesNotMatch(await home(), TOLD);
+  await k.press(); k.box.fail = new MailRefused('x'); for (let i = 0; i < 24; i++) { k.tick(k.HOUR); await k.cron(); }
+  assert.equal(k.list().length, 3); assert.equal(told().length, 0); assert.match(await home(), /class="flash bad"[^>]*>[^<]*送れずに止まっている人が3人/);
+  k.box.fail = null; for (let i = 0; i < 48; i++) { k.tick(k.HOUR); await k.cron(); } assert.ok(told().length >= 3 && told().length <= 5, String(told().length)); assert.equal(k.news().length, 0);
+  await k.press(); assert.doesNotMatch(await home(), TOLD); await k.cron(); assert.equal(k.list().length, 0); const n = told().length; for (let i = 0; i < 48; i++) { k.tick(k.HOUR); await k.cron(); } assert.equal(told().length, n); // 届いたら、もう知らせない
+});
+test('O14 長く送れずに止まった人も、「はじめ」に出て、半日ごとに知らせる。会員あてのお知らせで1回の上限を使い切っていても同じ', async () => {
+  const k = await setup('関西', '関西'), a = await k.person('女性'); open('関西'); await k.press(); k.box.fail = new Error('止まっています'); await k.cron(); k.tick(5 * MIN); await k.cron();
+  for (let i = 0; i < 26; i++) { k.tick(k.HOUR); for (let j = 0; j < LIMITS.mailsPerRun; j++) await (await queueMail(k.deps, a.id, '題', '会員あて')).run(); await k.cron(); }
+  assert.equal((await k.adm('/admin')).text.match(TOLD)?.[1], '2'); k.box.fail = null; k.q('DELETE FROM mail_queue'); k.mails.length = 0; for (let i = 0; i < 25; i++) { k.tick(k.HOUR); await k.cron(); } assert.equal(k.mails.filter((m) => TOLD.test(m.text)).length, 2);
+});
+test('O15 失敗した分は、1日に送る数に数えない。失敗が続いても、試すのは1時間に決まった数まで', async () => {
+  const n = LIMITS.openMailsPerDay + 5, k = await setup(...many(n)); k.clock.t = Date.parse('2027-03-01T00:00:00Z'); open('関西'); await k.press(); k.box.fail = new Error('止まっています'); k.box.tried.length = 0;
+  const tries = () => k.box.tried.filter((m) => /登録できるように/.test(m.text)).length; for (let i = 0; i < 12 * 12; i++) { await k.cron(); k.tick(5 * MIN); } assert.ok(tries() >= 12 && tries() <= 12 * LIMITS.openMissesPerHour, String(tries()));
+  k.box.fail = null; k.tick(k.HOUR); for (let i = 0; i < 10 * 12; i++) { await k.cron(); k.tick(5 * MIN); } assert.equal(k.news().length, LIMITS.openMailsPerDay); // 同じ日のうちに、1日の分をすべて送れる
+});
+test('O16 始めたあとに地域を閉じ直したら、「途中」ではなく止まった扱いにする。開き直して始めると届く', async () => {
+  const k = await setup('関西', '東北'), page = async () => (await k.adm('/admin/waitlist')).text; open('関西'); await k.press(); (OPEN_AREAS as string[]).length = first; await k.cron();
+  assert.doesNotMatch(await page(), /途中です/); assert.match(await page(), /1人は送れずに止まっています/); assert.equal((await k.adm('/admin')).text.match(TOLD)?.[1], '1'); assert.equal(k.box.tried.length, 0);
+  open('関西'); await k.cron(); assert.equal(k.news().length, 0); await k.press(); await k.cron(); assert.deepEqual(k.news().map((m) => m.to), ['w0@example.test']); assert.doesNotMatch((await k.adm('/admin')).text, TOLD);
+});
+test('O17 始め直したら、最初に試してから24時間たっていても、必ず1回は試す。24時間をこえたら新しい番号にする', async () => {
+  for (const wait of [4 * MIN, 30 * 60 * MIN]) { // 24時間の直前に始め直し、すぐに試す回が来る場合と、ずっとあとに来る場合
+    (OPEN_AREAS as string[]).length = first; const k = await setup('関西'); open('関西'); await k.press(); k.box.fail = new MailRefused('x'); await k.cron(); const id = k.box.tried[0]!.id; k.box.fail = null; k.tick(k.DAY - 3 * MIN); await k.press(); k.tick(wait); await k.cron();
+    assert.equal(k.news().length, 1); assert.equal(k.list().length, 0); assert.notEqual(k.news()[0]!.id, id);
+  }
+  (OPEN_AREAS as string[]).length = first; const k = await setup('関西'); open('関西'); await k.press(); k.box.fail = new MailRefused('x'); await k.cron(); k.tick(k.DAY - 3 * MIN); await k.press(); await k.cron(); assert.equal(k.box.tried.filter((m) => /登録できるように/.test(m.text)).length, 2); assert.equal(k.list()[0].next_at, null);
 });

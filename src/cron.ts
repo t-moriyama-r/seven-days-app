@@ -1,7 +1,7 @@
 import { DAY, HOUR, LIMITS } from './core/config.ts';
 import { all, dropFiles, one, OPERATOR_SUBJECT, queueAge, queueMail, rateLimit, run, sealMail, sendMails, st, tellOperator, willDrop, STILL } from './core/db.ts';
 import type { Deps } from './core/deps.ts';
-import { sendOpened } from './core/waitlist.ts';
+import { sendOpened, tellStuck } from './core/waitlist.ts';
 import { leave, purge, settle } from './week/match.ts';
 import { WARN_MS } from './week/rules.ts';
 
@@ -42,6 +42,7 @@ export async function housekeeping(d: Deps): Promise<void> {
     // 見落としを防ぐため、残っている間は半日ごとに運営へ知らせる
     const wait = (await one<{ age: number; rep: number }>(d, "SELECT (SELECT COUNT(*) FROM age_checks WHERE status='pending' AND submitted_at<=?1) AS age, (SELECT COUNT(*) FROM reports WHERE status='open' AND created_at<=?1) AS rep", now - 6 * HOUR))!;
     if ((wait.age || wait.rep) && (await rateLimit(d, 'tell:rest', 1, 12 * HOUR))) await (await queueMail(d, null, OPERATOR_SUBJECT, `確かめていないものが残っています。年齢確認${wait.age}件、通報${wait.rep}件です。`)).run();
+    await tellStuck(d);
   });
   await step('expire', () => d.db.batch([
     ...['sessions', 'login_codes', 'rate_limits'].map((t) => st(d, `DELETE FROM ${t} WHERE expires_at<=?`, now)),

@@ -151,7 +151,7 @@ test('R3 地域が開いた知らせを送った人は、戻しても、待つ�
   try {
     for (let i = 0; i < 6; i++) await wait(`w${i}@example.test`, '北海道'); await wait('move@example.test', '東北'); areas.push('北海道'); await k.adm('/admin/waitlist', { area: '北海道' }); const saved = backup(k); // 始めた直後で、まだだれにも送っていない
     k.tick(k.HOUR); await k.cron(); assert.equal(k.q('SELECT * FROM waitlist').length, 2); await wait('move@example.test', '関西'); k.mails.length = 0;
-    const p = place(k, saved); assert.equal(p.q('SELECT * FROM waitlist').length, 7); const { first } = await p.clean(backup(k)); assert.equal(first['首都圏の外で待つ人'], 7); assert.equal(k.mails.length, 0);
-    assert.deepEqual(p.q('SELECT area, next_at FROM waitlist ORDER BY area').map((w) => [w.area, w.next_at]), [['北海道', null], ['関西', null]]); await k.adm('/admin/waitlist', { area: '北海道' }); await k.cron(); assert.deepEqual(k.mails.map((m) => m.to), ['w5@example.test']);
+    const p = place(k, saved); assert.equal(p.q('SELECT * FROM waitlist').length, 7); const { first } = await p.clean(backup(k)); assert.equal(first['首都圏の外で待つ人'], 7); const sent = () => k.mails.map((m) => m.to).filter((x) => x !== 'owner@example.test'); assert.deepEqual(sent(), []);
+    assert.deepEqual(p.q('SELECT area, next_at FROM waitlist ORDER BY area').map((w) => [w.area, w.next_at]), [['北海道', null], ['関西', null]]); await k.adm('/admin/waitlist', { area: '北海道' }); await k.cron(); assert.deepEqual(sent(), ['w5@example.test']);
   } finally { areas.length = n; }
 });

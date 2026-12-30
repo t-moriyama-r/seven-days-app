@@ -5,7 +5,7 @@ import { randomId } from '../core/crypto.ts';
 import { all, audit, dropFiles, one, queueAge, readFile, run, sendNow, st, willDrop, STILL } from '../core/db.ts';
 import type { AppEnv } from '../core/deps.ts';
 import { dayLabel, isAdult, pick, timeLabel, validDate } from '../core/util.ts';
-import { startOpened, waiting } from '../core/waitlist.ts';
+import { startOpened, stuckCount, stuckText, waiting } from '../core/waitlist.ts';
 import { daysLeft, reportsOn, restore, stopMinor, stoppedMember, stoppedMembers, suspendPerson, type Stopped } from '../week/match.ts';
 import { Empty, Flash, Options, Page } from '../views/ui.tsx';
 
@@ -15,9 +15,9 @@ const Adm = ({ title, on, children }: { title: string; on: string; children?: Ch
 const at = (ms: number) => `${dayLabel(ms)} ${timeLabel(ms)}`;
 admin.get('/', async (c) => {
   const d = c.get('deps'), n = await one<{ age: number; photo: number; report: number; f: number; m: number; wait: number }>(d, `SELECT (SELECT COUNT(*) FROM age_checks WHERE status='pending') AS age, (SELECT COUNT(*) FROM photos WHERE status='pending') AS photo, (SELECT COUNT(*) FROM reports WHERE status='open') AS report,
-    (SELECT COUNT(*) FROM users WHERE status='active' AND age_status='approved' AND gender='f') AS f, (SELECT COUNT(*) FROM users WHERE status='active' AND age_status='approved' AND gender='m') AS m, (SELECT COUNT(*) FROM waitlist) AS wait`);
+    (SELECT COUNT(*) FROM users WHERE status='active' AND age_status='approved' AND gender='f') AS f, (SELECT COUNT(*) FROM users WHERE status='active' AND age_status='approved' AND gender='m') AS m, (SELECT COUNT(*) FROM waitlist) AS wait`), stuck = await stuckCount(d);
   const rows = new Map<string, Record<string, number>>(); for (const r of await all<{ month: string; k: string; n: number }>(d, 'SELECT * FROM stats ORDER BY month DESC')) rows.set(r.month, { ...rows.get(r.month), [r.k]: r.n });
-  return c.html(<Adm title="はじめ" on="/admin"><div class="todo">{([['/admin/age', n!.age, '年齢確認', '72時間で画像が消えます'], ['/admin/photos', n!.photo, '写真', ''], ['/admin/reports', n!.report, '通報', '']] as const).map(([h, k, t, s]) => <a href={h} class={k ? 'has' : ''}><b>{k}</b><span>{t}<small>{s}</small></span></a>)}</div>
+  return c.html(<Adm title="はじめ" on="/admin"><Flash text={stuck ? stuckText(stuck) : null} bad /><div class="todo">{([['/admin/age', n!.age, '年齢確認', '72時間で画像が消えます'], ['/admin/photos', n!.photo, '写真', ''], ['/admin/reports', n!.report, '通報', '']] as const).map(([h, k, t, s]) => <a href={h} class={k ? 'has' : ''}><b>{k}</b><span>{t}<small>{s}</small></span></a>)}</div>
     <p>年齢確認を終えた会員は、女性{n!.f}人、男性{n!.m}人です。首都圏の外で待っている人は{n!.wait}人です。</p>
     <h2>マッチの行方</h2><p class="note">件数だけを、マッチした月ごとに数えています。だれのことかは記録していません。</p>
     <div class="scroll" role="region" aria-label="マッチの行方" tabindex={0}><table><thead><tr><th>月</th><th>マッチ</th><th>2人とも送信</th><th>「会った」</th><th>会った割合</th><th>7日で消えた</th><th>途中で終了</th></tr></thead><tbody>{[...rows].map(([m, r]) => <tr><td>{m}</td><td>{r.matched ?? 0}</td><td>{r.talked ?? 0}</td><td>{r.kept ?? 0}</td><td>{r.matched ? `${Math.round(((r.kept ?? 0) / r.matched) * 100)}%` : ''}</td><td>{r.expired ?? 0}</td><td>{r.ended ?? 0}</td></tr>)}</tbody></table></div></Adm>);
@@ -105,7 +105,7 @@ admin.get('/waitlist', async (c) => {
   const list = await waiting(c.get('deps'));
   return c.html(<Adm title="待っている人" on="/admin/waitlist"><Flash text={c.req.query('ok') ? '知らせ始めました。少しずつ送ります。' : null} /><Flash text={c.req.query('e')} bad />
     <p class="note">地域のすべての県で登録できるようになったら、メールで知らせます。1日に{LIMITS.openMailsPerDay}人までを、数分ごとに少しずつ送ります。送れた人の情報は、ここから消えます。</p>
-    {list.length ? <ul class="plain">{list.map((w) => { const rest = w.n - w.sending; return <li><div><b>{w.area} {w.n}人</b><small>{[isOpen(w.area) ? '' : 'まだ登録できない県があります', w.sending ? `${w.sending}人に知らせている途中です` : '', w.stuck ? `${w.stuck}人は送れずに止まっています。メールの設定を直してから、もう一度始めてください` : ''].filter(Boolean).join('。')}</small></div>
+    {list.length ? <ul class="plain">{list.map((w) => { const rest = w.n - w.sending; return <li><div><b>{w.area} {w.n}人</b><small>{[isOpen(w.area) ? '' : 'まだ登録できない県があります', w.sending ? `${w.sending}人に知らせている途中です` : '', w.stuck ? `${w.stuck}人は送れずに止まっています。${isOpen(w.area) ? 'メールの設定を確かめてから、もう一度始めてください' : ''}` : ''].filter(Boolean).join('。')}</small></div>
       {isOpen(w.area) && rest ? <form method="post" action="/admin/waitlist" data-confirm={`${w.area}の${rest}人に、登録できるようになったことをメールで知らせますか。始めると止められません。${w.stuck ? '止まっていた人には、まれに2回届くことがあります。' : ''}`}><input type="hidden" name="area" value={w.area} /><button class="btn line small">開いたことを知らせる</button></form> : null}</li>; })}</ul> : <Empty title="待っている人はいません" />}</Adm>);
 });
 admin.post('/waitlist', async (c) => {
