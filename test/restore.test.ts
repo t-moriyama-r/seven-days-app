@@ -94,6 +94,13 @@ test('R2 戻したあと、だれも使わないまま定期処理だけが動�
   const k = await kit(); await k.couple(); await k.cron(); const back = backup(k), keys = file('[]', 'json'); k.tick(k.HOUR); await k.cron(); const now = backup(k); assert.notEqual(readFileSync(now, 'utf8'), readFileSync(back, 'utf8'));
   stops(tool('fix', now, back, keys), /now\.sql に、back\.sql より新しい記録がありません/);
 });
+test('R3 控えのあとに書いた通報のメモは、書き直しも消したことも、いまのデータに合わせる', async () => {
+  const k = await kit(), a = await k.person('女性'), b = await k.person('男性'); for (let i = 0; i < 3; i++) { await a.req(`/u/${b.id}/report`, { category: 'そのほか' }); k.tick(1000); }
+  const [x, y, z] = k.q('SELECT id FROM reports ORDER BY created_at').map((r) => r.id), at = (id: string) => k.q('SELECT note_at FROM reports WHERE id=?', id)[0].note_at, memo = async (id: string, note: string) => { k.tick(1000); assert.match((await k.adm(`/admin/reports/${id}/note`, { note, seen: String(at(id) ?? '') })).to!, /ok=1/); };
+  await memo(x, '前のメモ'); await memo(y, '消すメモ'); const saved = backup(k); await memo(x, 'あとのメモ'); await memo(y, ''); const want = k.q('SELECT * FROM reports ORDER BY id');
+  const p = place(k, saved), { first } = await p.clean(backup(k)); assert.equal(first['通報'], 2); assert.deepEqual(p.q('SELECT * FROM reports ORDER BY id'), want); const text = async (id: string) => (await k.adm(`/admin/reports/${id}`)).text;
+  assert.match(await text(x), /あとのメモ/); for (const id of [x, y, z]) assert.doesNotMatch(await text(id), /前のメモ|消すメモ/);
+});
 test('R3 運営の記録を当て直す。登録できて待つ必要がなくなった人は、待つ人から消す', async () => {
   const k = await kit(), a = await k.person('女性'), b = await k.person('男性'), out = new k.Person('out@example.test'); await out.login(); await out.req('/start/outside', { area: '関西' }); const saved = backup(k), had = k.q('SELECT * FROM audit_log').length; assert.equal(k.q('SELECT * FROM waitlist').length, 1);
   await out.login(); await out.req('/start/basic', k.basic()); await a.req(`/u/${b.id}/report`, { category: 'そのほか' }); await k.adm(`/admin/reports/${k.q('SELECT id FROM reports')[0].id}`, { do: 'none' }); const log = k.q('SELECT * FROM audit_log'); assert.ok(log.length > had);

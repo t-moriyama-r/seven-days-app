@@ -1,19 +1,24 @@
 import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
-import { AGE_REJECT, isOpen, LIMITS } from '../core/config.ts';
+import { AGE_REJECT, isOpen, LIMITS, URGENT } from '../core/config.ts';
 import { randomId } from '../core/crypto.ts';
 import { all, audit, dropFiles, lastBeat, one, queueAge, readFile, run, sendNow, st, willDrop, STILL } from '../core/db.ts';
-import type { AppEnv } from '../core/deps.ts';
+import type { AppEnv, C, Deps } from '../core/deps.ts';
 import { STOP_MINOR, STOP_QUIET, STOP_REASONS } from '../core/stop.ts';
-import { dayLabel, isAdult, pick, timeLabel, validDate } from '../core/util.ts';
+import { dayLabel, isAdult, pick, text, timeLabel, validDate } from '../core/util.ts';
 import { startOpened, stuckCount, stuckText, waiting } from '../core/waitlist.ts';
 import { ban, daysLeft, reportsOn, restore, stopMinor, stoppedMember, stoppedMembers, suspendPerson, type Stopped } from '../week/match.ts';
+import { leftLabel } from '../week/rules.ts';
 import { Empty, Flash, Options, Page } from '../views/ui.tsx';
 
 export const admin = new Hono<AppEnv>();
 admin.use('*', async (c, next) => { const who = await c.get('deps').admin(c); if (!who) return c.notFound(); c.set('admin', who); return next(); });
 const Adm = ({ title, on, children }: { title: string; on: string; children?: Child }) => <Page title={title} wide cls="adm"><header class="admhead"><b>運営</b><nav>{[['/admin', 'はじめ'], ['/admin/age', '年齢確認'], ['/admin/photos', '写真'], ['/admin/reports', '通報'], ['/admin/members', '止めている会員'], ['/admin/waitlist', '待っている人'], ['/admin/log', '操作の記録']].map(([h, t]) => <a href={h} class={h === on ? 'on' : ''}>{t}</a>)}</nav></header><main class="pad"><h1>{title}</h1>{children}</main></Page>;
 const at = (ms: number) => `${dayLabel(ms)} ${timeLabel(ms)}`;
+const PAGE = 50;
+const skip = (p: string | undefined) => (/^[1-9]\d{0,5}$/.test(p ?? '') ? Number(p) - 1 : 0) * PAGE;
+/** 1件多く読んで、続きがあるかを見る */
+const Pager = ({ path, from, more, back = '新しいものへ', next = '古いものへ' }: { path: string; from: number; more: boolean; back?: string; next?: string }) => <div class="actions">{from ? <a class="btn line small" href={`${path}?p=${from / PAGE}`}>{back}</a> : null}{more ? <a class="btn line small" href={`${path}?p=${from / PAGE + 2}`}>{next}</a> : null}</div>;
 admin.get('/', async (c) => {
   const d = c.get('deps'), n = await one<{ age: number; photo: number; report: number; f: number; m: number; wait: number }>(d, `SELECT (SELECT COUNT(*) FROM age_checks WHERE status='pending') AS age, (SELECT COUNT(*) FROM photos WHERE status='pending') AS photo, (SELECT COUNT(*) FROM reports WHERE status='open') AS report,
     (SELECT COUNT(*) FROM users WHERE status='active' AND age_status='approved' AND gender='f') AS f, (SELECT COUNT(*) FROM users WHERE status='active' AND age_status='approved' AND gender='m') AS m, (SELECT COUNT(*) FROM waitlist) AS wait`), stuck = await stuckCount(d);
@@ -59,20 +64,47 @@ admin.get('/photos', async (c) => { const list = await all<{ user_id: string; fi
 admin.get('/photos/:id', async (c) => { const d = c.get('deps'), p = await one<{ file_key: string }>(d, 'SELECT file_key FROM photos WHERE user_id=?', c.req.param('id')), b = p && (await readFile(d, p.file_key)); return b ? c.body(b, 200, { 'Content-Type': 'image/jpeg' }) : c.notFound(); });
 // 見ていた写真だけを公開する。確かめる間に差し替わったら何もしない
 admin.post('/photos/:id', async (c) => { const d = c.get('deps'), f = await c.req.parseBody(); await run(d, "UPDATE photos SET status=? WHERE user_id=? AND file_key=? AND status='pending'", f.do === 'ok' ? 'approved' : 'rejected', c.req.param('id'), String(f.seen ?? '')); await audit(d, c.get('admin'), 'photo_' + f.do, c.req.param('id')); return c.redirect('/admin/photos', 303); });
-interface Rep { id: string; target_key: string; target_name: string; category: string; detail_enc: string | null; evidence_enc: string | null; status: string; action: string | null; created_at: number; banned: number; active: number }
-const REP = "SELECT r.*, EXISTS (SELECT 1 FROM banned b WHERE b.person_key=r.target_key) AS banned, EXISTS (SELECT 1 FROM users u WHERE u.person_key=r.target_key AND u.status='active') AS active FROM reports r";
+interface Rep { id: string; target_key: string; target_name: string; category: string; detail_enc: string | null; evidence_enc: string | null; note_enc: string | null; note_at: number | null; status: string; action: string | null; created_at: number; banned: number; active: number; n: number; open: number }
+/** 同じ人への通報は、登録し直しても変わらない照合用の値で数える */
+const REP = `SELECT r.*, EXISTS (SELECT 1 FROM banned b WHERE b.person_key=r.target_key) AS banned, EXISTS (SELECT 1 FROM users u WHERE u.person_key=r.target_key AND u.status='active') AS active,
+  (SELECT COUNT(*) FROM reports x WHERE x.target_key=r.target_key) AS n, (SELECT COUNT(*) FROM reports x WHERE x.target_key=r.target_key AND x.status='open') AS open FROM reports r`;
 const halted = (r: Rep) => !!r.banned && !r.active; // 止める途中で失敗して、まだ使えているなら、もう一度止められるようにする
-admin.get('/reports', async (c) => { const list = await all<Rep>(c.get('deps'), `${REP} ORDER BY r.status DESC, r.created_at DESC LIMIT 50`);
-  return c.html(<Adm title="通報" on="/admin/reports">{list.length ? <ul class="plain">{list.map((r) => <li><div><b>{r.target_name}さんについて</b><small>{r.category}、{at(r.created_at)}</small></div><a class="btn line small" href={`/admin/reports/${r.id}`}>{r.status === 'open' ? '確かめる' : r.action}</a></li>)}</ul> : <Empty title="通報はありません" />}</Adm>); });
-admin.get('/reports/:id', async (c) => {
-  const d = c.get('deps'), r = await one<Rep>(d, `${REP} WHERE r.id=?`, c.req.param('id')); if (!r) return c.notFound(); await audit(d, c.get('admin'), 'report_open', r.id);
-  const talk = r.evidence_enc ? (JSON.parse(await d.keys.open('evidence:' + r.id, r.evidence_enc)) as { by: string; at: number; text: string }[]) : null;
+/** 受付からの時間。分より下は切り捨てる */
+const waited = (r: { created_at: number }, now: number) => { const ms = now - r.created_at; return ms < 60_000 ? '1分未満' : leftLabel(ms - (ms % 60_000)); };
+type Listed = Pick<Rep, 'id' | 'target_name' | 'category' | 'created_at' | 'n' | 'open'> & { urgent: number; noted: number };
+/** 未対応の通報。急ぐものが先で、同じ重さの中では、待っている時間の長い順。会話の入った重い列は読まない */
+const waitingReports = (d: Deps, limit: number, from: number) => all<Listed>(d, `WITH l AS (SELECT id, target_key, target_name, category, created_at, note_enc IS NOT NULL AS noted, category IN (SELECT value FROM json_each(?1)) AS urgent FROM reports WHERE status='open' ORDER BY urgent DESC, created_at, id LIMIT ?2 OFFSET ?3)
+  SELECT l.*, c.n, c.open FROM l JOIN (SELECT target_key, COUNT(*) AS n, SUM(status='open') AS open FROM reports WHERE target_key IN (SELECT target_key FROM l) GROUP BY target_key) c ON c.target_key=l.target_key ORDER BY urgent DESC, created_at, id`, JSON.stringify(URGENT), limit, from);
+admin.get('/reports', async (c) => {
+  const d = c.get('deps'), from = skip(c.req.query('p')), list = await waitingReports(d, PAGE + 1, from); if (from && !list.length) return c.redirect('/admin/reports', 303);
+  return c.html(<Adm title="通報" on="/admin/reports"><p class="note">まだ対応していない通報です。「{URGENT.join('」と「')}」を上に出し、それぞれ、待っている時間の長い順に並べます。<a href="/admin/reports/done">処理済みの通報</a></p>
+    {list.length ? <ul class="plain">{list.slice(0, PAGE).map((r) => <li><div><b>{r.urgent ? <span class="hot">急ぎ </span> : null}{r.target_name}さんについて</b><small>{r.category}、受付から{waited(r, d.now())}{r.n > 1 ? `、この人への通報は${r.n}件(未対応${r.open}件)` : ''}{r.noted ? '、メモあり' : ''}</small></div><a class="btn line small" href={`/admin/reports/${r.id}`}>確かめる</a></li>)}</ul> : <Empty title="未対応の通報はありません" />}<Pager path="/admin/reports" from={from} more={list.length > PAGE} back={`前の${PAGE}件`} next={`次の${PAGE}件`} /></Adm>);
+});
+admin.get('/reports/done', async (c) => {
+  const from = skip(c.req.query('p')), list = await all<Rep & { closed_at: number }>(c.get('deps'), "SELECT id, target_name, category, action, closed_at FROM reports WHERE status='closed' ORDER BY closed_at DESC, id LIMIT ? OFFSET ?", PAGE + 1, from);
+  return c.html(<Adm title="処理済みの通報" on="/admin/reports"><p class="note">処理したのが新しい順です。{LIMITS.reportDays}日で消えます。<a href="/admin/reports">未対応の通報</a></p>
+    {list.length ? <ul class="plain">{list.slice(0, PAGE).map((r) => <li><div><b>{r.target_name}さんについて</b><small>{r.category}、{at(r.closed_at)}に処理</small></div><a class="btn line small" href={`/admin/reports/${r.id}`}>{r.action}</a></li>)}</ul> : <Empty title="処理済みの通報はありません" />}<Pager path="/admin/reports/done" from={from} more={list.length > PAGE} /></Adm>);
+});
+/** 通報の中身。draft は、保存できなかった書きかけのメモ */
+async function Report(c: C, id: string, error?: string, draft?: string) {
+  const d = c.get('deps'), r = await one<Rep>(d, `${REP} WHERE r.id=?`, id); if (!r) return c.notFound(); await audit(d, c.get('admin'), 'report_open', r.id);
+  const talk = r.evidence_enc ? (JSON.parse(await d.keys.open('evidence:' + r.id, r.evidence_enc)) as { by: string; at: number; text: string }[]) : null, note = r.note_enc ? await d.keys.open('report_note:' + r.id, r.note_enc) : '';
   const tells = r.active || !!(await one(d, "SELECT 1 FROM mail_queue q JOIN users u ON u.id=q.user_id WHERE u.person_key=? AND u.status='suspended' AND q.kind='stop'", r.target_key)); // 先に止めた人のお知らせが、まだ送れていないときも聞く
-  return c.html(<Adm title={`${r.target_name}さんへの通報`} on="/admin/reports"><Flash text={c.req.query('e')} bad /><p>{r.category}、{at(r.created_at)}</p>{r.detail_enc ? <p class="box">{await d.keys.open('report:' + r.id, r.detail_enc)}</p> : null}
+  return c.html(<Adm title={`${r.target_name}さんへの通報`} on="/admin/reports"><Flash text={c.req.query('ok') ? 'メモを保存しました。' : null} /><Flash text={error} bad /><p>{r.category}、{at(r.created_at)}に受付{r.status === 'open' ? `(受付から${waited(r, d.now())})` : ''}</p>
+    <p>{r.n > 1 ? `この人への通報は、これを入れて${r.n}件です。${r.open ? `うち${r.open}件は、まだ対応していません。` : 'すべて対応しています。'}同じメールアドレスで登録し直していても、合わせて数えます。` : 'この人への通報は、これだけです。'}</p>{r.detail_enc ? <p class="box">{await d.keys.open('report:' + r.id, r.detail_enc)}</p> : null}
     <h2>添えられた会話</h2>{talk ? <ul class="evidence">{talk.map((m) => <li class={m.by === '相手' ? 'target' : ''}><small>{m.by} {at(m.at)}</small><p>{m.text}</p></li>)}</ul> : <p class="note">会話は添えられていません。</p>}
+    <h2>運営だけのメモ</h2>{draft === undefined ? null : <p class="box">{note || 'いまのメモはありません。'}</p>}<form class="form" method="post" action={`/admin/reports/${r.id}/note`}><input type="hidden" name="seen" value={r.note_at ?? ''} /><textarea name="note" rows={4} maxlength={LIMITS.noteLength} aria-label="運営だけのメモ">{draft ?? note}</textarea><p class="note">会員には見えません。対応を選ぶ前に保存してください。この通報と一緒に、対応が終わってから{LIMITS.reportDays}日で消えます。{r.note_at ? `最後に書いたのは${at(r.note_at)}です。` : ''}</p><button class="btn line">メモを保存する</button></form>
+    <h2>対応</h2>
     {r.status === 'open' ? <form class="actions" method="post" action={`/admin/reports/${r.id}`}>{halted(r) ? <><span class="note">この会員はもう止まっています。</span><button class="btn line" name="do" value="done">確認済みにする</button></> : <button class="btn line" name="do" value="none">問題なし</button>}</form> : <p>処理済み: {r.action}</p>}
     {r.status === 'open' && !halted(r) ? <form class="form" method="post" action={`/admin/reports/${r.id}`}>{r.active ? <><label for="why">本人に知らせる理由</label><Options name="why" all={[...STOP_REASONS, STOP_QUIET]} /><p class="note">選んだ理由だけをメールで知らせます。通報があったことは書きません。だれが通報したか分かりそうなときや、仕返しのおそれがあるときは、「本人に知らせない」を選んでください。</p></> : null}<button class="btn danger" name="do" value="stop">{r.active ? 'この会員を止める' : '退会した相手が登録し直せないようにする'}</button></form> : null}
     {r.status === 'open' ? <><h2>18歳未満と分かったとき</h2><form class="form" method="post" action={`/admin/reports/${r.id}`} data-confirm={`${r.target_name}さんを18歳未満として止め、メールアドレスやプロフィールを消しますか。元に戻せません。`}><input type="hidden" name="do" value="minor" />{tells ? <><p class="note">情報を消したあと、18歳未満のため止めたことを、本人にメールで1回だけ知らせます。</p><label class="agree"><input type="checkbox" name="quiet" value="1" /><span>{STOP_QUIET}</span></label></> : null}<button class="btn line">18歳未満なので、止めて情報を消す</button></form></> : null}</Adm>);
+}
+admin.get('/reports/:id', (c) => Report(c, c.req.param('id'), c.req.query('e')));
+/** メモを書く。開いたあとに、ほかの人が書きかえていたら、上書きせずに両方を見せる。操作の記録には、書いたことだけを残す */
+admin.post('/reports/:id/note', async (c) => {
+  const d = c.get('deps'), id = c.req.param('id'), f = await c.req.parseBody(), note = text(f.note, LIMITS.noteLength), due = 'id=?1 AND note_at IS ?2', p = [id, Number(f.seen) || null, d.now()] as const;
+  const r = await d.db.batch([st(d, `INSERT INTO audit_log (actor,action,target,at) SELECT ?4,'report_note',id,?3 FROM reports WHERE ${due}`, ...p, c.get('admin')), st(d, `UPDATE reports SET note_enc=?4, note_at=?3 WHERE ${due}`, ...p, note ? await d.keys.seal('report_note:' + id, note) : null)]);
+  return r[1]!.meta.changes ? c.redirect(`/admin/reports/${id}?ok=1`, 303) : Report(c, id, 'ほかの人が先にメモを書きかえました。上のメモと合わせて、もう一度保存してください。', note);
 });
 admin.post('/reports/:id', async (c) => {
   const d = c.get('deps'), f = await c.req.parseBody(), r = await one<Rep>(d, `${REP} WHERE r.id=? AND r.status='open'`, c.req.param('id')); if (!r) return c.redirect('/admin/reports', 303);
@@ -88,10 +120,6 @@ admin.post('/reports/:id', async (c) => {
 });
 
 // ---- 止めている会員と、操作の記録。会話、書類、メールアドレスは、ここでは読み出さない ----
-const PAGE = 50;
-const skip = (p: string | undefined) => (/^[1-9]\d{0,5}$/.test(p ?? '') ? Number(p) - 1 : 0) * PAGE;
-/** 1件多く読んで、続きがあるかを見る */
-const Pager = ({ path, from, more }: { path: string; from: number; more: boolean }) => <div class="actions">{from ? <a class="btn line small" href={`${path}?p=${from / PAGE}`}>新しいものへ</a> : null}{more ? <a class="btn line small" href={`${path}?p=${from / PAGE + 2}`}>古いものへ</a> : null}</div>;
 const nameOf = (m: Stopped) => (m.nickname ? `${m.nickname}さん` : 'プロフィールのない会員');
 const Why = ({ m, now }: { m: Stopped; now: number }) => <>{at(m.suspended_at)}に停止、理由は{m.category ? `「${m.category}」の通報` : '記録なし'}、あと{daysLeft(m, now)}日で情報が消えます</>;
 admin.get('/members', async (c) => {
@@ -125,7 +153,7 @@ admin.post('/waitlist', async (c) => {
 });
 const DID: Record<string, string> = {
   age_image: '書類の画像を開いた', age_approved: '年齢を確認した', age_rejected: '書類の送り直しを頼んだ', age_minor: '書類で18歳未満と分かり、止めて情報を消した', photo_ok: '写真を公開した', photo_no: '写真を公開しなかった',
-  report_open: '通報を開いた', report_none: '通報を問題なしにした', report_done: '通報を確認済みにした', report_stop: '通報を受けて利用を止めた', report_minor: '通報で18歳未満と分かり、止めて情報を消した', member_restore: '停止を解いた',
+  report_open: '通報を開いた', report_note: '通報のメモを書いた', report_none: '通報を問題なしにした', report_done: '通報を確認済みにした', report_stop: '通報を受けて利用を止めた', report_minor: '通報で18歳未満と分かり、止めて情報を消した', member_restore: '停止を解いた',
   area_open: '待っている人に、地域が開いたことを知らせ始めた',
   stop_told: '止めた理由を、本人あてのメールに書いた', stop_quiet: '止めたことを、本人に知らせなかった',
 };
