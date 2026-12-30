@@ -39,7 +39,7 @@ async function check(g, title, width, into) {
 }
 /** いまの画面を3つの幅で確かめて、画像を残す */
 async function look(g, title) {
-  const no = String(seen.push(title)).padStart(2, '0');
+  const no = String(seen.push(title)).padStart(2, '0'); assert.equal(await g.evaluate(() => document.compatMode), 'CSS1Compat', `${title}が、昔のサイト向けの並べ方で表示されています`);
   for (const width of WIDTHS) { await check(g, `${no} ${title}`, width, found); await g.screenshot({ path: `${SHOTS}/${no}-${title}-${width}.png`, fullPage: true }); }
 }
 /** 読み上げソフトが読む名前で探す。名前がなければ、ここで止まる */
