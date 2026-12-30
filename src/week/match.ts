@@ -94,7 +94,7 @@ export const block = (d: Deps, me: string, other: string) => d.db.batch([
   st(d, 'DELETE FROM likes WHERE (from_id=?1 AND to_id=?2) OR (from_id=?2 AND to_id=?1)', me, other),
   ...endWhere(d, 'blocked', 'm.a_id=MIN(?2,?3) AND m.b_id=MAX(?2,?3)', me, other),
 ]);
-/** 退会。本人の情報はすぐ消し、行は通報に備えて30日だけ残す(中身は照合用の値だけ)。 */
+/** 退会。本人の情報はすぐ消し、行は通報に備えて30日だけ残す(中身は照合用の値だけ) */
 export async function leave(d: Deps, id: string, waitlistToo = true): Promise<void> {
   const now = d.now(), who = await one<{ person_key: string }>(d, 'SELECT person_key FROM users WHERE id=?', id); if (!who) return;
   const r = await d.db.batch([
@@ -130,8 +130,13 @@ export async function suspend(d: Deps, id: string, tell?: Notice): Promise<void>
     st(d, 'INSERT OR REPLACE INTO banned (person_key,until) SELECT person_key,?2 FROM users WHERE id=?1', id, d.now() + LIMITS.personKeyDays * DAY),
   ]);
 }
-/** 18歳未満と分かった人を止める。先に印を付けるので、途中で失敗しても、同時に操作されても、停止は解けない */
-export async function stopMinor(d: Deps, key: string, tell?: Notice): Promise<void> { await run(d, 'UPDATE users SET minor_at=? WHERE person_key=?', d.now(), key); await removeMinor(d, key, tell); }
+/** 18歳未満と分かった人を止める。先に印を付けるので、途中で失敗しても、同時に操作されても、停止は解けない。
+ *  paper は、書類で分かったときの会員。印がまだないときだけ、印と同じまとまりで記録するので、同時に押しても、途中で本人が退会しても1件残る */
+export async function stopMinor(d: Deps, key: string, tell?: Notice, paper: string | null = null): Promise<void> {
+  const mark = st(d, 'UPDATE users SET minor_at=? WHERE person_key=?', d.now(), key);
+  await (paper && tell ? d.db.batch([st(d, "INSERT INTO audit_log (actor,action,target,at) SELECT ?2,'age_minor',id,?3 FROM users WHERE id=?1 AND minor_at IS NULL", paper, tell.by, d.now()), mark]) : mark.run());
+  await removeMinor(d, key, tell);
+}
 
 // ---- 停止を解く ----
 /** 停止を解ける人。18歳未満として止めた人と、情報を消す期限を過ぎた人は入らない。?1 は期限の長さだけ前の時刻 */

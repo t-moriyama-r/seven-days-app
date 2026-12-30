@@ -36,10 +36,10 @@ admin.post('/age/:id', async (c) => {
   const birth = String(f.birth ?? ''); let reason: string | null = null;
   if (f.do === 'ok') {
     if (!validDate(birth)) return back('生年月日を入れてください。');
-    if (!(await d.files.get(a.file_key))) return back('画像がまだ読めません。1分ほど待って、もう一度お試しください。');
     if (Number(birth.slice(0, 4)) !== a.birth_year) return back('申告した年と違います。書類で18歳未満と分かるときは「18歳未満なので、止めて情報を消す」を、それ以外は「送り直してもらう」を選んでください。');
-    if (!isAdult(birth, d.now())) { await stopMinor(d, a.person_key, { by: c.get('admin'), why: STOP_MINOR }); await audit(d, c.get('admin'), 'age_minor', a.user_id); return back('18歳未満のため、利用を止めて、情報を消しました。'); }
-  } else if (f.do === 'minor') { await stopMinor(d, a.person_key, { by: c.get('admin'), why: STOP_MINOR }); await audit(d, c.get('admin'), 'age_minor', a.user_id); return back('18歳未満のため、利用を止めて、情報を消しました。');
+    if (!isAdult(birth, d.now())) { await stopMinor(d, a.person_key, { by: c.get('admin'), why: STOP_MINOR }, a.user_id); return back('18歳未満のため、利用を止めて、情報を消しました。'); }
+    if (!(await d.files.get(a.file_key))) return back('画像がまだ読めません。1分ほど待って、もう一度お試しください。');
+  } else if (f.do === 'minor') { await stopMinor(d, a.person_key, { by: c.get('admin'), why: STOP_MINOR }, a.user_id); return back('18歳未満のため、利用を止めて、情報を消しました。');
   } else if (!(reason = pick(AGE_REJECT, f.reason))) return back('理由を選んでください。');
   const ok = f.do === 'ok', done = ok ? 'approved' : 'rejected', note = randomId();
   // 画像を読む間に、ほかの人が処理したか、本人が退会したかもしれない。まだ待っているときだけ反映し、最後の文で閉じる
@@ -77,7 +77,9 @@ admin.post('/reports/:id', async (c) => {
   const why = f.do === 'minor' ? (f.quiet ? STOP_QUIET : STOP_MINOR) : pick([...STOP_REASONS, STOP_QUIET], f.why), tell = { by: c.get('admin'), why: why === STOP_QUIET ? null : why };
   if (f.do === 'stop' && r.active && !why) return c.redirect(`/admin/reports/${r.id}?e=${encodeURIComponent('本人に知らせる理由を選んでください。')}`, 303);
   if (f.do === 'stop') await suspendPerson(d, r.target_key, tell); if (f.do === 'minor') await stopMinor(d, r.target_key, tell);
-  await run(d, "UPDATE reports SET status='closed', action=?, closed_at=? WHERE id=?", act, d.now(), r.id); await audit(d, c.get('admin'), 'report_' + f.do, r.id);
+  // 閉じるのと同じまとまりで記録するので、同時に押しても1件になる。止めたことは、ほかの人が先に「問題なし」などで閉じていても残す。18歳未満で止めたことは、いつも残す
+  const due = "id=?1 AND (status='open' OR (?4='report_minor' AND action<>?2) OR (?4='report_stop' AND action IN ('問題なし','すでに止めていた')))", p = [r.id, act, d.now(), 'report_' + f.do] as const;
+  await d.db.batch([st(d, `INSERT INTO audit_log (actor,action,target,at) SELECT ?5,?4,id,?3 FROM reports WHERE ${due}`, ...p, c.get('admin')), st(d, `UPDATE reports SET status='closed', action=?2, closed_at=?3 WHERE ${due}`, ...p)]);
   return c.redirect('/admin/reports', 303);
 });
 

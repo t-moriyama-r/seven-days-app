@@ -57,7 +57,7 @@ test('A10 確認コードは5回まで。頼んだ画面からしか使えない
 });
 test('A11 ログアウトすると入れない。画面は端末に保存させない', async () => { const k = await kit(), a = await k.person('女性'), t = a.s.token; assert.equal((await a.req('/me')).headers.get('cache-control'), 'no-store'); await a.req('/logout', {}); a.s = { token: t }; assert.equal((await a.req('/me')).to, '/login'); });
 test('A12 会話とメールアドレスは暗号化して持つ。HTMLは文字として出す', async () => {
-  const k = await kit(), { a, b, id } = await k.couple(); await a.req(`/talk/${id}`, { body: '<img src=x onerror=alert(1)>' }); assert.doesNotMatch(k.q('SELECT body_enc FROM messages')[0].body_enc, /img/); assert.doesNotMatch((await b.req(`/talk/${id}`)).text, /<img src=x/);
+  const k = await kit(), { a, b, id } = await k.couple(); await a.req(`/talk/${id}`, { body: '<img src=x onerror=alert(1)>' }); const kept = k.q('SELECT body_enc FROM messages')[0].body_enc; assert.equal(Buffer.from(kept, 'base64url').includes('onerror=alert(1)'), false); assert.equal(await k.deps.keys.open('msg:' + id, kept), '<img src=x onerror=alert(1)>'); assert.doesNotMatch((await b.req(`/talk/${id}`)).text, /<img src=x/);
   assert.equal(JSON.stringify(k.q('SELECT * FROM users')).includes('example.test'), false);
 });
 test('A13 見送った人は出ず、もう一度見ることもできる', async () => { const k = await kit(), a = await k.person('女性'), b = await k.person('男性', 'けんた'); await a.req(`/u/${b.id}/pass`, { from: '/search' }); assert.match((await a.req('/search')).text, /これで全員/); await a.req('/search/again', {}); assert.match((await a.req('/search')).text, /けんた/); });
