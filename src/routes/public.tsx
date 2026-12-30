@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
 import { issueCode, sessionUser, startSession, verifyCode } from '../core/auth.ts';
 import { config, OPEN_AREAS } from '../core/config.ts';
-import { rateLimit } from '../core/db.ts';
+import { lastBeat, rateLimit } from '../core/db.ts';
 import type { AppEnv, C } from '../core/deps.ts';
 import { normalizeEmail } from '../core/util.ts';
 import { Privacy, Terms } from '../views/legal.tsx';
@@ -23,6 +23,8 @@ pub.get('/', async (c) => {
       <footer class="foot"><a href="/terms">利用規約</a><a href="/privacy">プライバシーポリシー</a></footer>
     </Page>);
 });
+// 外の見張りが開く、中身のないアドレス。読むのは1行だけで、何も書かない
+pub.get('/up', async (c) => c.body(null, (await lastBeat(c.get('deps')).catch(() => null))?.stopped === false ? 200 : 503));
 const Login = (c: C, p: { email?: string; ticket?: string; error?: string }, status: 200 | 400 | 429 | 503 = 200) => c.html(
   <Page title="ログイン"><Head title="登録、ログイン" back="/" /><main class="pad">
     <Flash text={p.error} bad />

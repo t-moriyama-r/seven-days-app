@@ -5,6 +5,7 @@ import { createApp } from '../src/app.tsx';
 import { start } from '../src/client/index.ts';
 import { DAY, HOUR } from '../src/core/config.ts';
 import { Keys, randomId, unb64 } from '../src/core/crypto.ts';
+import { beat } from '../src/core/db.ts';
 import type { Deps, Mail } from '../src/core/deps.ts';
 import { dayLabel, timeLabel } from '../src/core/util.ts';
 import { housekeeping } from '../src/cron.ts';
@@ -74,7 +75,7 @@ async function advance(ms: number) {
 async function boot() {
   const db = new (await initSqlJs()).Database(); db.exec('PRAGMA foreign_keys=ON'); db.exec(schema); offset = 0; mails = [];
   deps = { db: d1(engine(db)), files: new MemoryFiles(() => now()), keys: await Keys.from(randomId(32)), now, session: null as any, admin: async () => null, client: () => 'demo', operator: 'unei@example.com', mailer: { send: async (m) => { mails.push({ ...m, at: now() }); } } };
-  const s = await seed(deps, pics); deps.now = now; mails = [];
+  const s = await seed(deps, pics); deps.now = now; mails = []; await beat(deps);
   for (const k of ['misaki', 'kenta']) (panes[k] ??= new Pane(k, '/talk', $('#p-' + k))).reset(s.sessions[k], `/talk/${s.main}`);
   (panes.fresh ??= new Pane('fresh', '/', $('#p-fresh'))).reset(); (panes.admin ??= new Pane('admin', '/admin', $('#p-admin'))).reset(); await setView('two');
 }
@@ -84,4 +85,4 @@ $$('[data-go]').forEach((b) => (b.onclick = async () => { b.setAttribute('disabl
 $('#edge').onclick = async () => { const r = await deps.db.prepare("SELECT m.expires_at AS t FROM matches m JOIN users u ON u.id IN (m.a_id,m.b_id) JOIN sessions s ON s.user_id=u.id WHERE m.ended_at IS NULL AND m.expires_at>? ORDER BY 1 LIMIT 1").bind(now() + 60_000).first<{ t: number }>(); if (r) await advance(r.t - 60_000 - now()); };
 $('#reset').onclick = () => void boot();
 phone('misaki'); setInterval(bar, 10_000);
-boot().then(() => { $('#loading').hidden = true; $('#main').hidden = false; }).catch((e) => { console.error(e); $('#loading').textContent = '試作版を始められませんでした。ページを読み込み直してください。'; });
+boot().then(() => { $('#loading').hidden = true; $('#main').hidden = false; setInterval(() => void beat(deps), 60_000); }).catch((e) => { console.error(e); $('#loading').textContent = '試作版を始められませんでした。ページを読み込み直してください。'; });

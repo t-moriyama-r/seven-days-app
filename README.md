@@ -43,7 +43,7 @@ npm run dev
 | `scripts/` | 組み立て、検査、手元で動かす道具。`restore.mjs` と `closed.ts` は、控えから戻すときに使う |
 | `test/` | 時計を進めて確かめるテストと、Chromeで開いて確かめるテスト。番号は [設計](docs/design.md) と対応する |
 
-データの控えと戻し方は [docs/backup.md](docs/backup.md) にあります。`npm run test:restore` で、手元で最後まで確かめられます。
+会員が何人になると無料枠が足りなくなるかは [docs/limits.md](docs/limits.md) に、データの控えと戻し方は [docs/backup.md](docs/backup.md) にあります。`npm run test:restore` で、手元で最後まで確かめられます。
 
 登録できる地域は `src/core/config.ts` の `OPEN_AREAS` で決めています。広げたら、運営の画面の「待っている人」から、開くのを待っていた人にメールで知らせます。規約とプライバシーポリシーに出す運営者名、連絡先、施行日は、同じファイルの `LEGAL` に入れます。本文は `src/views/legal.tsx` にあります。会員を止めるときに選ぶ理由と、本人に届く文は `src/core/stop.ts` にあります。
 
