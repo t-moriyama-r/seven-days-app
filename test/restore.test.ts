@@ -64,7 +64,7 @@ test('R2 控えのあとに退会した人は、戻しても復活しない。�
   const m = p.q('SELECT * FROM matches WHERE id=?', id)[0]; assert.deepEqual([m.ended_at, m.end_reason], [at, 'left']); assert.equal(k.mails.length, 0); // 退会した人に、お知らせを送らない
   await a.login(); await b.login(); assert.equal((await b.req(`/talk/${id}`)).status, 404); k.tick(28 * k.DAY); await k.cron(); assert.equal(p.q('SELECT * FROM users WHERE id=?', gone).length, 0); assert.equal(p.q('SELECT * FROM matches').length, 0);
 });
-test('R2 控えの時に年齢の確認を待っていた人が、そのあと退会したり、18歳未満で消されたり、止められたりしていたら、送り直しのお知らせを送らない', async () => {
+test('R2 控えの時に年齢の確認を待っていた人が、そのあと退会したり、18歳未満で消されたり、止められたりしていたら、送り直しのお知らせを送らない。止めた人の書類の種類も残さない', async () => {
   const k = await kit(), wait = async (n: number) => { const p = new k.Person(`wait${n}@example.test`); await p.login(); await p.req('/start/basic', k.basic()); await p.req('/start/profile', { nickname: `まち${n}`, job: '会社員', about: '' }); await p.req('/start/age', { doc_type: '運転免許証', image: jpeg() }); return p; };
   const left = await wait(1), minor = await wait(2), stopped = await wait(3), still = await wait(4), ids = [left.id, minor.id], saved = backup(k);
   k.tick(k.HOUR); await left.req('/me/leave', {}); k.q('UPDATE users SET birth_year=2010 WHERE id=?', minor.id); await k.approve(minor, '2010-04-01');
@@ -72,7 +72,7 @@ test('R2 控えの時に年齢の確認を待っていた人が、そのあと�
   k.tick(80 * k.HOUR); const now = backup(k), p = place(k, saved); k.mails.length = 0; const { first } = await p.clean(now);
   assert.deepEqual([first['退会した人'], first['運営が止めた人'], first['退会か停止になった人の年齢確認'], first['画像がない年齢確認']], [2, 1, 3, 0]);
   const to = k.mails.map((m) => m.to); for (const x of [left, minor, stopped]) assert.ok(!to.includes(x.email), x.email); assert.ok(to.includes(still.email));
-  for (const id of ids) assert.equal(p.q('SELECT status FROM users WHERE id=?', id)[0].status, 'left'); assert.equal(p.q('SELECT age_status FROM users WHERE id=?', stopped.id)[0].age_status, 'none'); assert.equal(k.files.m.size, 0);
+  for (const id of ids) assert.equal(p.q('SELECT status FROM users WHERE id=?', id)[0].status, 'left'); assert.equal(p.q('SELECT age_status FROM users WHERE id=?', stopped.id)[0].age_status, 'none'); assert.deepEqual(p.q('SELECT status,file_key,doc_type FROM age_checks WHERE user_id=?', stopped.id).map((x) => ({ ...x })), [{ status: 'expired', file_key: null, doc_type: '' }]); assert.equal(k.files.m.size, 0);
 });
 test('R2 会員の行が失われていて、退会したか確かめられない人がいれば止まる。首都圏の外で待つ人と、30日たって消えた退会者は数えない', async () => {
   const k = await kit(), old = await k.person('女性', 'むかし'), a = await k.person('女性', 'あや'), b = await k.person('男性', 'けんた'), out = new k.Person('out@example.test'); await old.req('/me/leave', {}); k.tick(29 * k.DAY); await out.login();
