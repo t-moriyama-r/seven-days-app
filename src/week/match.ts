@@ -1,4 +1,4 @@
-import { DAY, LIMITS } from '../core/config.ts';
+import { DAY, LIMITS, URGENT } from '../core/config.ts';
 import { randomId } from '../core/crypto.ts';
 import { all, dropFiles, dropped, one, queueStop, rateLimit, run, sendOnce, sendStop, st, SUBJECT, tellOperator, willDropOf } from '../core/db.ts';
 import type { Deps, User } from '../core/deps.ts';
@@ -116,24 +116,25 @@ export async function leave(d: Deps, id: string, waitlistToo = true): Promise<vo
   const who = await one<{ person_key: string }>(d, 'SELECT person_key FROM users WHERE id=?', id); if (!who) return;
   await dropFiles(d, dropped((await d.db.batch([willDropOf(d, id), ...leaving(d, id, who.person_key, waitlistToo)]))[0]));
 }
-/** 登録し直しを断る印。書けたら、首都圏の外で待っている情報も同じまとまりで消す。free なら、いま使っている登録がないときだけ書く。返す値は、書けたか */
-export async function ban(d: Deps, key: string, free = false): Promise<boolean> {
+/** 登録し直しを断る印。書けたら、首都圏の外で待っている情報も同じまとまりで消す。free なら、いま使っている登録がないときだけ書く。log は、同じまとまりで書く記録。返す値は、書けたか */
+export async function ban(d: Deps, key: string, free = false, log: D1PreparedStatement[] = []): Promise<boolean> {
   const until = d.now() + LIMITS.personKeyDays * DAY;
   const r = await d.db.batch([st(d, `INSERT OR REPLACE INTO banned (person_key,until) SELECT ?1,?2 ${free ? "WHERE NOT EXISTS (SELECT 1 FROM users WHERE person_key=?1 AND status='active')" : ''}`, key, until),
-    st(d, 'DELETE FROM waitlist WHERE person_key=?1 AND EXISTS (SELECT 1 FROM banned WHERE person_key=?1 AND until=?2)', key, until)]);
+    st(d, 'DELETE FROM waitlist WHERE person_key=?1 AND EXISTS (SELECT 1 FROM banned WHERE person_key=?1 AND until=?2)', key, until), ...log]);
   return r[0]!.meta.changes > 0;
 }
 const ACTIVE = "EXISTS (SELECT 1 FROM users WHERE id=?1 AND status='active')", UNSENT = `SELECT id FROM mail_queue WHERE user_id=?1 AND kind='stop' AND NOT ${ACTIVE}`;
-/** 止める文。1つ目は、本人に知らせたかの記録で、使っていた人だけに書く。over なら、先に止めた人のお知らせがまだ送れていないときも、それを消して書く。queue は、記録と同じまとまりで控えるお知らせ */
+/** 止める文。1つ目は、本人に知らせたかの記録で、使っていた人だけに書く。探して止めたときは、その理由の記録も、止めた時刻と同じ時刻で書く。over なら、先に止めた人のお知らせがまだ送れていないときも、それを消して書く。queue は、記録と同じまとまりで控えるお知らせ */
 const stopping = (d: Deps, id: string, tell: Notice | undefined, over: boolean, queue: D1PreparedStatement[] = []) => {
-  const due = over ? `(${ACTIVE} OR EXISTS (${UNSENT}))` : ACTIVE;
+  const due = over ? `(${ACTIVE} OR EXISTS (${UNSENT}))` : ACTIVE, now = d.now();
   return [
-    ...(tell ? [st(d, `INSERT INTO audit_log (actor,action,target,at,note) SELECT ?2,?3,?1,?4,?5 WHERE ${due}`, id, tell.by, tell.why ? 'stop_told' : 'stop_quiet', d.now(), tell.why)] : []),
+    ...(tell ? [st(d, `INSERT INTO audit_log (actor,action,target,at,note) SELECT ?2,?3,?1,?4,?5 WHERE ${due}`, id, tell.by, tell.why ? 'stop_told' : 'stop_quiet', now, tell.why)] : []),
+    ...(tell?.found ? [st(d, `INSERT INTO audit_log (actor,action,target,at,note) SELECT ?2,'member_stop',?1,?3,?4 WHERE ${ACTIVE}`, id, tell.by, now, tell.found)] : []),
     st(d, `DELETE FROM mail_queue WHERE user_id=?1 AND ${due}`, id), ...queue,
     ...endWhere(d, 'suspended', '(m.a_id=?2 OR m.b_id=?2)', id),
     st(d, 'DELETE FROM sessions WHERE user_id=?', id), st(d, 'DELETE FROM likes WHERE from_id=?1 OR to_id=?1', id),
-    st(d, "UPDATE users SET status='suspended', suspended_at=?2 WHERE id=?1 AND status='active'", id, d.now()),
-    st(d, 'INSERT OR REPLACE INTO banned (person_key,until) SELECT person_key,?2 FROM users WHERE id=?1', id, d.now() + LIMITS.personKeyDays * DAY),
+    st(d, "UPDATE users SET status='suspended', suspended_at=?2 WHERE id=?1 AND status='active'", id, now),
+    st(d, 'INSERT OR REPLACE INTO banned (person_key,until) SELECT person_key,?2 FROM users WHERE id=?1', id, now + LIMITS.personKeyDays * DAY),
   ];
 };
 export const suspend = async (d: Deps, id: string, tell?: Notice) => d.db.batch(stopping(d, id, tell, !!tell && !tell.why, tell?.why ? [await queueStop(d, id, stopText(tell.why))] : []));
@@ -144,12 +145,22 @@ export async function suspendPerson(d: Deps, key: string, tell?: Notice): Promis
   await ban(d, key);
   for (const u of await all<{ id: string }>(d, `SELECT id FROM users WHERE person_key=? AND ${tell && !tell.why ? "status<>'left'" : "status='active'"}`, key)) { await suspend(d, u.id, tell); if (tell?.why) await sendStop(d, u.id); }
 }
+/** 退会した会員を、探して止めた記録。いま使っているか止まっている登録がないときだけ、1件書く */
+const logLeft = (d: Deps, id: string, by: string, why: string) => st(d, `INSERT INTO audit_log (actor,action,target,at,note) SELECT ?2,'member_stop',u.id,?3,?4 FROM users u WHERE u.id=?1 AND u.status='left'
+  AND NOT EXISTS (SELECT 1 FROM users x WHERE x.person_key=u.person_key AND x.status<>'left') AND NOT EXISTS (SELECT 1 FROM audit_log l WHERE l.action='member_stop' AND l.target=u.id AND l.at>=u.left_at)`, id, by, d.now(), why);
+interface Who { id: string; person_key: string }
+/** 通報がなくても、運営が会員を探して止める。途中で本人が退会しても、登録し直しを断り、記録を残す */
+export async function stopFound(d: Deps, who: Who, by: string, why: string, quiet: boolean): Promise<void> {
+  await suspendPerson(d, who.person_key, { by, why: quiet ? null : why, found: why }); await logLeft(d, who.id, by, why).run();
+}
+/** 退会した会員が登録し直せないようにする。返す値は、できたか。もう登録し直していれば、何もしない */
+export const banLeft = (d: Deps, who: Who, by: string, why: string) => ban(d, who.person_key, true, [logLeft(d, who.id, by, why)]);
 /** 18歳未満と分かった人を止めて、情報をすぐに消す。止める、18歳未満の印、記録、消すのを1つのまとまりで行うので、途中で落ちても、情報だけが残ることはない。
  *  宛先も消えるので、先に読んでおき、消したあとで1回だけ知らせる。先に止めた人のお知らせがまだ送れていなければ、その番号で送る。送った直後に落ちていても、メール会社の側で1回になる。
- *  paper は、書類で分かったときの会員。印がまだないときだけ記録するので、同時に押しても、途中で本人が退会しても1件残る */
-export async function stopMinor(d: Deps, key: string, tell?: Notice, paper: string | null = null): Promise<void> {
+ *  who は、書類で分かったか、運営が探した会員で、action がその記録の名前。印がまだないときだけ記録するので、同時に押しても、途中で本人が退会しても1件残る */
+export async function stopMinor(d: Deps, key: string, tell?: Notice, who: string | null = null, action: 'age_minor' | 'member_minor' = 'age_minor'): Promise<void> {
   await ban(d, key);
-  const mark = [...(paper && tell ? [st(d, "INSERT INTO audit_log (actor,action,target,at) SELECT ?2,'age_minor',id,?3 FROM users WHERE id=?1 AND minor_at IS NULL", paper, tell.by, d.now())] : []), st(d, 'UPDATE users SET minor_at=? WHERE person_key=?', d.now(), key)];
+  const mark = [...(who && tell ? [st(d, 'INSERT INTO audit_log (actor,action,target,at) SELECT ?2,?4,id,?3 FROM users WHERE id=?1 AND minor_at IS NULL', who, tell.by, d.now(), action)] : []), st(d, 'UPDATE users SET minor_at=? WHERE person_key=?', d.now(), key)];
   for (const u of await all<{ id: string; email_enc: string }>(d, "SELECT id,email_enc FROM users WHERE person_key=? AND status<>'left'", key)) {
     const to = tell?.why ? await d.keys.open('email:' + u.id, u.email_enc).catch(() => null) : null;
     const [files, unsent, told] = await d.db.batch([willDropOf(d, u.id), st(d, UNSENT, u.id), ...stopping(d, u.id, tell, true), ...mark, ...leaving(d, u.id, key, true)]);
@@ -163,8 +174,9 @@ export async function stopMinor(d: Deps, key: string, tell?: Notice, paper: stri
 /** 停止を解ける人。18歳未満として止めた人と、情報を消す期限を過ぎた人は入らない。?1 は期限の長さだけ前の時刻 */
 const LIFTABLE = "u.status='suspended' AND u.minor_at IS NULL AND u.suspended_at>?1";
 const liftSince = (d: Deps) => d.now() - LIMITS.suspendedDays * DAY;
-export interface Stopped { id: string; nickname: string | null; suspended_at: number; category: string | null }
-const STOPPED = `SELECT u.id, p.nickname, u.suspended_at, (SELECT r.category FROM reports r WHERE r.target_key=u.person_key AND r.action='利用を止めた' AND r.closed_at>=u.suspended_at ORDER BY r.closed_at LIMIT 1) AS category ${FROM} WHERE ${LIFTABLE}`;
+export interface Stopped { id: string; nickname: string | null; suspended_at: number; found: string | null; category: string | null }
+/** 止めた理由。found は、通報がなくても探して止めたときの理由、category は、止めるもとになった通報の種類 */
+const STOPPED = `SELECT u.id, p.nickname, u.suspended_at, (SELECT l.note FROM audit_log l WHERE l.action='member_stop' AND l.target=u.id AND l.at=u.suspended_at) AS found, (SELECT r.category FROM reports r WHERE r.target_key=u.person_key AND r.action='利用を止めた' AND r.closed_at>=u.suspended_at ORDER BY r.closed_at LIMIT 1) AS category ${FROM} WHERE ${LIFTABLE}`;
 export const stoppedMembers = (d: Deps, limit: number, skip: number) => all<Stopped>(d, `${STOPPED} ORDER BY u.suspended_at DESC, u.id LIMIT ?2 OFFSET ?3`, liftSince(d), limit, skip);
 export const stoppedMember = (d: Deps, id: string) => one<Stopped>(d, `${STOPPED} AND u.id=?2`, liftSince(d), id);
 /** 情報が消えるまでの日数 */
@@ -192,7 +204,7 @@ export async function report(d: Deps, me: string, target: { id: string; name: st
   const id = randomId(), talk = matchId ? (await messages(d, me, matchId, undefined, undefined, LIMITS.evidenceMessages)).map((m) => ({ by: m.mine ? '通報した人' : '相手', at: m.at, text: m.text })) : null;
   await run(d, 'INSERT INTO reports (id,reporter_id,target_id,target_key,target_name,category,detail_enc,evidence_enc,created_at) SELECT ?1,?2,u.id,u.person_key,?4,?5,?6,?7,?8 FROM users u WHERE u.id=?3',
     id, me, target.id, target.name, category, detail ? await d.keys.seal('report:' + id, detail) : null, talk?.length ? await d.keys.seal('evidence:' + id, JSON.stringify(talk)) : null, d.now());
-  await tellOperator(d, '通報が届きました。運営の画面で確かめてください。');
+  const urgent = (URGENT as readonly string[]).includes(category); await tellOperator(d, `${urgent ? '急ぐ' : ''}通報が届きました。運営の画面で確かめてください。`, urgent); // 1件ごとに、すぐ知らせる。間引かない
   return id;
 }
 

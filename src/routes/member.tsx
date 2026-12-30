@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { Child } from 'hono/jsx';
 import { sessionUser, stageOf } from '../core/auth.ts';
-import { ageOf, byScript, cameFrom, cleanJpeg, dayLabel, inside as insideOr, jstDay, pick, text, timeLabel } from '../core/util.ts';
+import { ageOf, byScript, cameFrom, cleanJpeg, dayLabel, inside as insideOr, jstDay, pick, plain, text, timeLabel } from '../core/util.ts';
 import { closedAreas, DAY, DOC_TYPES, LIMITS, OPEN_AREAS, OUTSIDE, REPORT } from '../core/config.ts';
 import { randomId } from '../core/crypto.ts';
 import { all, dropFiles, dropped, kept, one, putFile, rateLimit, readFile, run, st, tellOperator, willDropOf } from '../core/db.ts';
@@ -114,7 +114,7 @@ const ProfileFields = ({ v }: { v: Partial<Profile> }) => <>
   <label for="job">仕事(12文字まで)</label><input id="job" name="job" maxlength={12} value={v.job ?? ''} placeholder="会社員" required />
   <label for="about">自己紹介(200文字まで)</label><textarea id="about" name="about" maxlength={200} rows={4}>{v.about ?? ''}</textarea></>;
 async function saveProfile(c: C): Promise<{ error: string; v: Profile } | null> {
-  const f = await c.req.parseBody(), v = { nickname: text(f.nickname, 10), job: text(f.job, 12), about: text(f.about, 200) };
+  const f = await c.req.parseBody(), v = { nickname: plain(f.nickname, 10), job: plain(f.job, 12), about: plain(f.about, 200) };
   if (!v.nickname || !v.job) return { error: '入力していないところがあります。', v };
   const error = checkProfile(`${v.nickname}\n${v.job}\n${v.about}`, await words(c.get('deps'))); if (error) return { error, v };
   await run(c.get('deps'), "INSERT INTO profiles (user_id,nickname,job,about) SELECT id,?2,?3,?4 FROM users WHERE id=?1 AND status='active' ON CONFLICT(user_id) DO UPDATE SET nickname=?2, job=?3, about=?4", c.get('user').id, v.nickname, v.job, v.about);

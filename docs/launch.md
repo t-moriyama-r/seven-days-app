@@ -25,7 +25,7 @@
 | ☐ | Cloudflare Access | 運営の画面が、決めた人だけに開く。手順の2と8 | [#24](https://github.com/t-moriyama-r/seven-days-app/issues/24) |
 | ☐ | Turnstile | ログインの画面に確認が出る。手順の2と8 | [#24](https://github.com/t-moriyama-r/seven-days-app/issues/24) |
 | ☐ | 外の見張り | `/up` が200でないときに知らせが来て、200に戻ったことも分かる。手順の4と8 | [#15](https://github.com/t-moriyama-r/seven-days-app/issues/15) |
-| ☐ | 通報がない会員を止める画面 | 運営の画面から、通報がなくても会員を止められる | [#56](https://github.com/t-moriyama-r/seven-days-app/issues/56) |
+| ☐ | 通報がない会員を止める画面 | 画面はできている。手順の8で、運営の「会員を探す」から試した人を止め、停止を解けた | [#56](https://github.com/t-moriyama-r/seven-days-app/issues/56) |
 | ☐ | 弁護士に確かめること | [operations.md](operations.md) の「弁護士に確かめること」に、すべて答えがある | [#28](https://github.com/t-moriyama-r/seven-days-app/issues/28) |
 
 - マッチと新しいメッセージをメールで知らせるか([#20](https://github.com/t-moriyama-r/seven-days-app/issues/20))は、決まっていなくても公開できます。あとから足すと、メールの数が増えます。[limits.md](limits.md) の目安も直します。
@@ -263,6 +263,7 @@ curl -sS http://localhost:8787/privacy | grep -cE '未定|確認中|公開前の
 | ログイン | Turnstileの確認が出る。確認コードのメールが届く |
 | 登録と年齢確認 | 登録を最後まで進めると、`OPERATOR_EMAIL` に知らせが届く。年齢確認の知らせは1時間に1通までなので、続けて試すと2人目からは届かない。画像を運営の画面で確かめ、結果のメールが届く |
 | 通報 | 試した人どうしでマッチして通報し、`OPERATOR_EMAIL` に知らせが届く |
+| 運営の「会員を探す」 | 試した人を、ニックネームとメールアドレスのどちらでも探せる。止めると理由のメールが届き、「止めている会員」から解ける |
 | 運営の「操作の記録」 | いま行った操作が残っている |
 | iPhoneの実機 | 写真の選び方と、文字を打つときの画面([#29](https://github.com/t-moriyama-r/seven-days-app/issues/29)) |
 | 使用量 | CloudflareとResendの画面で、その日の量が見える |
