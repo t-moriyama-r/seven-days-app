@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { LEGAL, LIMITS, OPEN_AREAS } from '../src/core/config.ts';
 import { audit } from '../src/core/db.ts';
-import { changesSince, TERMS } from '../src/core/terms.ts';
+import { changesSince } from '../src/core/terms.ts';
 import { KEEP_MS, MATCH_MS } from '../src/week/rules.ts';
 import { suspend } from '../src/week/match.ts';
 import { jpeg, kit } from './kit.ts';
@@ -68,8 +68,8 @@ test('L8 接続元の値は1日、操作の回数は2日より長く残さない
 });
 test('L9 持っている情報は、使いみちと消える時期の両方に書いてある', async () => {
   const k = await kit(), privacy = await read(k, '/privacy'), terms = await read(k, '/terms'), [use, when] = ['受け取る情報と使いみち', '情報が消える時期'].map((h) => privacy.split(`<h2>${h}</h2>`)[1]!.split('<h2>')[0]!);
-  for (const x of ['書類の種類', '確認の結果', '同意した時刻と規約の番号', '最後のログインの時刻', '見送り', 'ブロック', 'どこまで読んだか', 'いいね', 'マッチ', '「会った」', '接続元', '確認コード', '待っている人', '運営者のメモ']) { assert.ok(use!.includes(x), `使いみち: ${x}`); assert.ok(when!.includes(x), `消える時期: ${x}`); }
+  for (const x of ['書類の種類', '確認の結果', '同意した時刻と規約の番号', '最後のログインの時刻', '見送り', 'ブロック', 'どこまで読んだか', 'いいね', 'マッチ', '「会った」', '接続元', '確認コード', '待っている人', '運営者のメモ', 'メールのお知らせを受け取るか']) { assert.ok(use!.includes(x), `使いみち: ${x}`); assert.ok(when!.includes(x), `消える時期: ${x}`); }
   assert.match(when!, /送れなかったお知らせの文.*?長くても24時間/); assert.match(when!, /窓口に消すよう連絡したとき/); assert.match(use!, /開いたことを知らせるためだけ/); assert.match(use!, /年齢と、都道府県は、ほかの会員に見える/); assert.match(use!, /公開の前に運営者が見て/);
-  for (const x of ['メールアドレス', '性別、生まれた年、住んでいる都道府県', 'ニックネーム、職業、自己紹介、写真', '登録と最後のログインの時刻']) assert.match(table(use!).get(x)!, /規約に反[\s\S]*運営者が/, x); assert.match(changesSince(TERMS - 1).join(), /プロフィール、都道府県、登録の時刻/); // 運営の「会員を探す」に出すもの
+  for (const x of ['メールアドレス', '性別、生まれた年、住んでいる都道府県', 'ニックネーム、職業、自己紹介、写真', '登録と最後のログインの時刻']) assert.match(table(use!).get(x)!, /規約に反[\s\S]*運営者が/, x); assert.match(changesSince(0).join(), /プロフィール、都道府県、登録の時刻/); // 運営の「会員を探す」に出すもの
   for (const x of ['どちらかがマッチを終えたとき', '次の項の場合を除き', '同意をいただいてから使える']) assert.ok(terms.includes(x), x); assert.doesNotMatch(terms, /それを見えないように/);
 });

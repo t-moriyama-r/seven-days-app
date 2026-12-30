@@ -154,6 +154,11 @@ test('R3 戻したデータに残っている、送る前のお知らせは消�
   const put = (q: Kit['q'], id: string) => q('INSERT INTO mail_queue (id,user_id,body_enc,next_at,created_at) VALUES (?,?,?,?,?)', id, a.id, 'x', k.clock.t + k.DAY, k.clock.t); put(k.q, 'old'); const saved = backup(k); await a.login();
   const now = backup(k), p = place(k, saved), { first } = await p.clean(now); assert.equal(first['送る前のお知らせ'], 1); assert.equal(p.q('SELECT * FROM mail_queue').length, 0); put(p.q, 'new'); const r = p.fix(now); assert.equal(r.code, 0, r.err); assert.equal(r.out, '');
 });
+test('R3 マッチと新しいメッセージのお知らせは、戻しても、止めた人に送らず、もう送ったものを送り直さない', async () => {
+  const k = await kit(), { a, b, id } = await k.couple(); await b.req(`/talk/${id}`, { body: '土曜は' }); assert.equal(k.q('SELECT * FROM news_queue').length, 2); const saved = backup(k);
+  k.tick(k.HOUR); await k.cron(); await b.req('/me/mail', { on: '0' }); const sent = k.clock.t, now = backup(k), p = place(k, saved); k.mails.length = 0; const { first } = await p.clean(now); assert.equal(first['メールのお知らせの設定'], 2); k.tick(k.HOUR); await k.cron(); assert.equal(k.mails.length, 0);
+  assert.deepEqual(p.q('SELECT id, news, news_at FROM users ORDER BY id').map((x) => ({ ...x })), [{ id: a.id, news: 1, news_at: sent }, { id: b.id, news: 0, news_at: 0 }].sort((x, y) => (x.id < y.id ? -1 : 1)));
+});
 test('R3 控えのあとのブロック、運営による停止、終わったマッチ、2人の「会った」、通報を失わない', async () => {
   const k = await kit(), { a, b, id } = await k.couple(), c = await k.person('女性', 'ゆい'), d = await k.person('男性', 'たろう'), e = await k.person('女性', 'さき'), f = await k.person('男性', 'じろう'), ended = await k.match(c, d), kept = await k.match(e, f), saved = backup(k);
   await a.req(`/u/${d.id}/report`, { category: 'そのほか', block: '1' }); for (let i = 0; i < 40; i++) { if (i % 20 === 0) k.tick(61_000); await a.req(`/talk/${id}`, { body: 'こわい'.repeat(300) }); }

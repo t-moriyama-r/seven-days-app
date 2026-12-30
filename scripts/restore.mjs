@@ -70,9 +70,10 @@ function fix(now, back, have, mark, backMark) {
     '運営が止めた人': all('users').filter((u) => was(u)?.status === 'suspended' && u.suspended_at !== was(u).suspended_at).map((u) => `UPDATE users SET status='suspended', suspended_at=${was(u).suspended_at} WHERE id=${lit(u.id)};`),
     '停止を解いた人': all('users').filter(lifted).map((u) => `UPDATE users SET status='active', suspended_at=NULL, seen_at=${was(u).seen_at} WHERE id=${lit(u.id)};`),
     '停止を解いた人の、登録を断る印': [...new Set(lifts.map((x) => known.get(x.target).person_key))].filter((k) => bans.has(k) && !barred.has(k)).map((k) => `DELETE FROM banned WHERE person_key=${lit(k)};`),
-    // minor_at、agreed_terms、mail_queue、word_list、signup は、あるときだけ合わせる
+    // minor_at、agreed_terms、news、mail_queue、news_queue、word_list、signup は、あるときだけ合わせる
     '18歳未満と分かった印': all('users').filter((u) => 'minor_at' in u && was(u)?.minor_at && u.minor_at !== was(u).minor_at).map((u) => `UPDATE users SET minor_at=${was(u).minor_at} WHERE id=${lit(u.id)};`),
     '規約への同意': all('users').filter((u) => u.gender && !gone(u) && was(u)?.agreed_terms > u.agreed_terms).map((u) => `UPDATE users SET agreed_terms=${was(u).agreed_terms}, agreed_at=${lit(was(u).agreed_at)} WHERE id=${lit(u.id)};`),
+    'メールのお知らせの設定': all('users').filter((u) => 'news' in u && !gone(u) && was(u)?.news !== undefined && (u.news !== was(u).news || u.news_at !== was(u).news_at)).map((u) => `UPDATE users SET news=${was(u).news}, news_at=${was(u).news_at} WHERE id=${lit(u.id)};`),
     '途中で終わったマッチ': sameMatch((_, x) => x.ended_at !== null && x.end_reason !== 'expired').map(([m, x]) => `UPDATE matches SET ended_at=${x.ended_at}, end_reason=${lit(x.end_reason)} WHERE id=${lit(m.id)};`),
     '2人とも「会った」を押したマッチ': sameMatch((m, x) => x.kept_at !== null && x.ended_at === null && m.kept_at === null).map(([m, x]) => `UPDATE matches SET a_met_at=${x.a_met_at}, b_met_at=${x.b_met_at}, kept_at=${x.kept_at}, expires_at=NULL WHERE id=${lit(m.id)};`),
     '控えのあとのマッチ': missing('matches', both), // 会話は戻らないが、残り時間は続く
@@ -84,7 +85,7 @@ function fix(now, back, have, mark, backMark) {
     // 片付けの間に知らせを送ると、もう送った人を待つ人に戻してしまう。送る時刻を外して、止めておく
     '首都圏の外で待つ人': [...[...waits.values()].filter((w) => columns(back, 'waitlist').some((c) => (w[c.name] ?? null) !== (waiting.get(w.email_hash)?.[c.name] ?? null))).map((w) => insert(back, 'waitlist', w)), ...all('waitlist').filter((w) => !waits.has(w.email_hash)).map((w) => `DELETE FROM waitlist WHERE email_hash=${lit(w.email_hash)};`)],
     'ログイン': ['sessions', 'login_codes'].filter((t) => all(t).length).map((t) => `DELETE FROM ${t};`),
-    '送る前のお知らせ': !applied && tables(back).some((t) => t.name === 'mail_queue') && all('mail_queue').length ? ['DELETE FROM mail_queue;'] : [], // もう送ったものや、終わったことの知らせが混ざる
+    '送る前のお知らせ': applied ? [] : ['mail_queue', 'news_queue'].filter((n) => tables(back).some((t) => t.name === n) && all(n).length).map((n) => `DELETE FROM ${n};`), // もう送ったものや、終わったことの知らせが混ざる
     // 止めた理由は、まだ届いていない。送り終わったあとで写し直さないように、最初の1回だけにする
     'まだ送れていない停止のお知らせ': applied || ![now, back].every((db) => tables(db).some((t) => t.name === 'mail_queue')) ? [] : rows(now, 'SELECT * FROM mail_queue').filter((m) => m.kind === 'stop' && known.has(m.user_id) && was({ id: m.user_id })?.status === 'suspended').map((m) => insert(back, 'mail_queue', m)),
     '退会か停止になった人の年齢確認': quiet.map((a) => `UPDATE age_checks SET status='expired', file_key=NULL, doc_type='' WHERE id=${lit(a.id)}; UPDATE users SET age_status='none' WHERE id=${lit(a.user_id)} AND age_status='pending';`),

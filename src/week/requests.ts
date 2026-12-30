@@ -37,13 +37,13 @@ export async function sameEmail(d: Deps, a: Asked, email: unknown): Promise<bool
 
 /** 渡すもの。1つの登録ごとの情報と、本人が書いた通報 */
 export interface Own {
-  users: { email: string | null; gender: 'f' | 'm' | null; birth_year: number | null; area: string | null; age_status: string; reason: string | null; agreed_at: number | null; agreed_terms: number; created_at: number; seen_at: number; left_at: number | null; nickname: string | null; job: string | null; about: string | null; photo: string | null; picture: string | null; likes: number; passes: number; live: number; ended: number; sent: number }[];
+  users: { email: string | null; gender: 'f' | 'm' | null; birth_year: number | null; area: string | null; age_status: string; reason: string | null; agreed_at: number | null; agreed_terms: number; news: number; created_at: number; seen_at: number; left_at: number | null; nickname: string | null; job: string | null; about: string | null; photo: string | null; picture: string | null; likes: number; passes: number; live: number; ended: number; sent: number }[];
   wait: { email: string; area: string; created_at: number } | null; reports: { category: string; text: string | null; talk: number; created_at: number }[]; blocks: number;
 }
 /** 本人に渡す情報を読む。相手が分かるもの、相手が書いた文、会話の本文、受けた通報と停止のこと、運営のメモ、照合用の値は、ここで読まない */
 export async function ownData(d: Deps, { hash, key }: Asked): Promise<Own> {
   const mine = 'FROM matches m WHERE (m.a_id=u.id OR m.b_id=u.id)';
-  const users = await all<Omit<Own['users'][number], 'email' | 'picture'> & { id: string; email_enc: string | null; file_key: string | null }>(d, `SELECT u.id, u.email_enc, u.gender, u.birth_year, u.area, u.age_status, u.agreed_at, u.agreed_terms, u.created_at, u.seen_at, u.left_at, p.nickname, p.job, p.about, f.status AS photo, f.file_key,
+  const users = await all<Omit<Own['users'][number], 'email' | 'picture'> & { id: string; email_enc: string | null; file_key: string | null }>(d, `SELECT u.id, u.email_enc, u.gender, u.birth_year, u.area, u.age_status, u.agreed_at, u.agreed_terms, u.news, u.created_at, u.seen_at, u.left_at, p.nickname, p.job, p.about, f.status AS photo, f.file_key,
     CASE WHEN u.age_status='rejected' THEN (SELECT reason FROM age_checks WHERE user_id=u.id ORDER BY submitted_at DESC LIMIT 1) END AS reason,
     (SELECT COUNT(*) FROM likes WHERE from_id=u.id) AS likes, (SELECT COUNT(*) FROM passes WHERE from_id=u.id) AS passes, (SELECT COUNT(*) ${mine} AND ${alive('?2')}) AS live, (SELECT COUNT(*) ${mine} AND NOT (${alive('?2')})) AS ended,
     (SELECT COUNT(*) FROM matches m JOIN messages x ON x.match_id=m.id WHERE (m.a_id=u.id OR m.b_id=u.id) AND x.sender_id=u.id) AS sent

@@ -155,7 +155,7 @@ test('B1 登録からマッチ、メッセージ、「会った」までを、�
   await a.goto(room); await look(a, '終わったチャット'); await open(a, '/ended'); await look(a, '終わったマッチ'); await next(a, '通報'); await fill(a, { 理由: 'しつこい、こわい、失礼', 'くわしい内容(500文字まで、なくてもよい)': ABOUT }); await look(a, '終わったマッチの通報'); await next(a, '通報する'); await look(a, '通報の受け付け');
   await open(admin, '/admin/reports'); await look(admin, '運営の通報'); await next(admin, '確かめる'); await look(admin, '運営の通報の中身');
   // そのほか
-  for (const [path, title] of [['/terms', '利用規約'], ['/privacy', 'プライバシーポリシー'], ['/nothing', 'ないページ'], ['/me', 'マイページ'], ['/me/edit', 'プロフィールの変更'], ['/me/leave', '退会']]) { await open(b, path); await look(b, title); }
+  for (const [path, title] of [['/terms', '利用規約'], ['/privacy', 'プライバシーポリシー'], ['/nothing', 'ないページ'], ['/me', 'マイページ'], ['/me/edit', 'プロフィールの変更'], ['/me/mail', 'メールのお知らせ'], ['/me/leave', '退会']]) { await open(b, path); await look(b, title); }
   await t.test('B7 403、405、413、500の画面が、アプリの見た目で、次に押すところを1つ示す', () => refused(b));
   // 停止、停止を解く、操作の記録
   await open(admin, '/admin/members'); await look(admin, '運営の止めている会員、いない'); await open(admin, '/admin/reports'); await next(admin, '確かめる'); await fill(admin, { 本人に知らせる理由: '勧誘や営業をしたため' }); await next(admin, 'この会員を止める');
