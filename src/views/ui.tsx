@@ -1,3 +1,4 @@
+import { raw } from 'hono/html';
 import type { Child } from 'hono/jsx';
 import { config } from '../core/config.ts';
 import type { Card } from '../core/people.ts';
@@ -10,7 +11,8 @@ const ICONS: Record<string, string> = {
   send: 'M4 12l16-7.500-5 15-3.500-6z', dots: 'M6 12h.010M12 12h.010M18 12h.010', check: 'M5 12.500l4.500 4.500L19 7.500', camera: 'M4 8h3.500L9 5.500h6L16.500 8H20v11H4zM12 16.500a3.300 3.300 0 1 0 0-6.600 3.300 3.300 0 0 0 0 6.600Z',
 };
 export const Icon = ({ n, fill }: { n: string; fill?: boolean }) => <svg class={fill ? 'ic fill' : 'ic'} viewBox="0 0 24 24" aria-hidden="true"><path d={ICONS[n]} /></svg>;
-export const Page = (p: { title?: string; wide?: boolean; cls?: string; children?: Child }) => (
+/** すべての画面の土台。先頭の宣言がないと、ブラウザーが昔のサイト向けの並べ方をする */
+export const Page = (p: { title?: string; wide?: boolean; cls?: string; children?: Child }) => <>{raw('<!DOCTYPE html>')}
   <html lang="ja">
     <head>
       <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
@@ -18,8 +20,7 @@ export const Page = (p: { title?: string; wide?: boolean; cls?: string; children
       <link rel="stylesheet" href="/app.css" /><script type="module" src="/app.js"></script>
     </head>
     <body class={p.cls ?? ''}><div class={p.wide ? 'admin' : 'app'}>{p.children}</div></body>
-  </html>
-);
+  </html></>;
 export const Head = (p: { title: Child; back?: string; right?: Child }) => (
   <header class="head"><div>{p.back ? <a class="iconbtn" href={p.back} aria-label="戻る"><Icon n="back" /></a> : null}</div><h1>{p.title}</h1><div>{p.right}</div></header>
 );
