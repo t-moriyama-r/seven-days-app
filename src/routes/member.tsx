@@ -230,8 +230,9 @@ member.get('/talk/:id/new', async (c) => {
 member.post('/talk/:id', async (c) => {
   const d = c.get('deps'), u = c.get('user'), id = c.req.param('id'), f = await c.req.parseBody(), body = text(f.body, LIMITS.messageLength), to = `/talk/${id}`, js = byScript(c), sent = () => (js ? c.json({ to }) : go(c, to)); if (!body) return sent();
   const no = typeof f.no === 'string' && /^[\w-]{16,64}$/.test(f.no) ? f.no : null, stop = (error: string, status: 400 | 429) => (js ? c.json({ error }, status) : Room(c, { error, draft: body, no, status }));
-  const bad = checkMessage(body, await words(d)); if (bad) return stop(bad, 400);
-  if (!(await rateLimit(d, 'msg:' + u.id, 30, 60_000))) return (await arrived(d, u.id, id, body, no)) ? sent() : stop('続けて送りすぎています。1分ほど待って、もう一度送ってください。', 429);
+  const refuse = async (error: string, status: 400 | 429) => ((await arrived(d, u.id, id, body, no)) ? sent() : stop(error, status)); // もう届いているものの送り直しは、断らない
+  const bad = checkMessage(body, await words(d)); if (bad) return refuse(bad, 400);
+  if (!(await rateLimit(d, 'msg:' + u.id, 30, 60_000))) return refuse('続けて送りすぎています。1分ほど待って、もう一度送ってください。', 429);
   if (await send(d, u.id, id, body, no)) return sent();
   const title = 'このマッチは終わりました', note = 'メッセージは送られていません。'; return js ? c.json({ error: `${title}。${note}` }, 404) : gone(c, title, note);
 });

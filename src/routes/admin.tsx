@@ -8,7 +8,7 @@ import { checkMessage, KINDS, norm, type Word } from '../core/moderation.ts';
 import { STOP_MINOR, STOP_QUIET, STOP_REASONS } from '../core/stop.ts';
 import { dayLabel, isAdult, pick, text, timeLabel, validDate } from '../core/util.ts';
 import { startOpened, stuckCount, stuckText, waiting } from '../core/waitlist.ts';
-import { addWord, badWord, NORMAL, removeWord, stopsNormal, words } from '../core/words.ts';
+import { addWord, badWord, NORMAL, readWords, removeWord, stopsNormal, wordsText } from '../core/words.ts';
 import { ban, daysLeft, reportsOn, restore, stopMinor, stoppedMember, stoppedMembers, suspendPerson, type Stopped } from '../week/match.ts';
 import { leftLabel } from '../week/rules.ts';
 import { Empty, Flash, Options, Page } from '../views/ui.tsx';
@@ -26,7 +26,7 @@ admin.get('/', async (c) => {
     (SELECT COUNT(*) FROM users WHERE status='active' AND age_status='approved' AND gender='f') AS f, (SELECT COUNT(*) FROM users WHERE status='active' AND age_status='approved' AND gender='m') AS m, (SELECT COUNT(*) FROM waitlist) AS wait`), stuck = await stuckCount(d);
   const rows = new Map<string, Record<string, number>>(); for (const r of await all<{ month: string; k: string; n: number }>(d, 'SELECT * FROM stats ORDER BY month DESC')) rows.set(r.month, { ...rows.get(r.month), [r.k]: r.n });
   const cron = await lastBeat(d), ran = cron.at === null ? 'まだ一度も終わっていません' : `最後に終わったのは${at(cron.at)}です`;
-  return c.html(<Adm title="はじめ" on="/admin"><Flash text={cron.stopped ? `定期の片付けが${LIMITS.cronStopMinutes}分以上、最後まで動いていません。${ran}。Cloudflareの画面で、記録と、今日使った量を確かめてください。` : null} bad /><Flash text={stuck ? stuckText(stuck) : null} bad /><div class="todo">{([['/admin/age', n!.age, '年齢確認', '72時間で画像が消えます'], ['/admin/photos', n!.photo, '写真', ''], ['/admin/reports', n!.report, '通報', '']] as const).map(([h, k, t, s]) => <a href={h} class={k ? 'has' : ''}><b>{k}</b><span>{t}<small>{s}</small></span></a>)}</div>
+  return c.html(<Adm title="はじめ" on="/admin"><Flash text={cron.stopped ? `定期の片付けが${LIMITS.cronStopMinutes}分以上、最後まで動いていません。${ran}。Cloudflareの画面で、記録と、今日使った量を確かめてください。` : null} bad /><Flash text={stuck ? stuckText(stuck) : null} bad /><Flash text={wordsText(await readWords(d))} bad /><div class="todo">{([['/admin/age', n!.age, '年齢確認', '72時間で画像が消えます'], ['/admin/photos', n!.photo, '写真', ''], ['/admin/reports', n!.report, '通報', '']] as const).map(([h, k, t, s]) => <a href={h} class={k ? 'has' : ''}><b>{k}</b><span>{t}<small>{s}</small></span></a>)}</div>
     <p>年齢確認を終えた会員は、女性{n!.f}人、男性{n!.m}人です。首都圏の外で待っている人は{n!.wait}人です。</p>{cron.stopped ? null : <p class="note">定期の片付けは動いています。{ran}。</p>}
     <h2>マッチの行方</h2><p class="note">件数だけを、マッチした月ごとに数えています。だれのことかは記録していません。</p>
     <div class="scroll" role="region" aria-label="マッチの行方" tabindex={0}><table><thead><tr><th>月</th><th>マッチ</th><th>2人とも送信</th><th>「会った」</th><th>会った割合</th><th>7日で消えた</th><th>途中で終了</th></tr></thead><tbody>{[...rows].map(([m, r]) => <tr><td>{m}</td><td>{r.matched ?? 0}</td><td>{r.talked ?? 0}</td><td>{r.kept ?? 0}</td><td>{r.matched ? `${Math.round(((r.kept ?? 0) / r.matched) * 100)}%` : ''}</td><td>{r.expired ?? 0}</td><td>{r.ended ?? 0}</td></tr>)}</tbody></table></div></Adm>);
@@ -162,19 +162,20 @@ const Tried = ({ t, list }: { t: Trial; list: Word[] }) => {
     {t.error ? null : <form class="form" method="post" action="/admin/words" data-confirm={`「${t.word}」を足しますか。この言葉が入ったメッセージとプロフィールは、すぐに全員が送れなくなります。`}><input type="hidden" name="word" value={t.raw} /><input type="hidden" name="kind" value={t.kind!} /><input type="hidden" name="do" value="add" /><button class="btn">この言葉を足す</button></form>}</>;
 };
 async function Words(c: C, t?: Trial, status: 200 | 400 = 200) {
-  const list = await words(c.get('deps')), ok = c.req.query('ok');
-  return c.html(<Adm title="止める言葉" on="/admin/words"><Flash text={ok === 'add' ? '足しました。次の送信から止まります。' : ok === 'remove' ? '消しました。次の送信から止まりません。' : null} /><Flash text={c.req.query('e')} bad />
+  const w = await readWords(c.get('deps')), { list } = w, ok = c.req.query('ok');
+  return c.html(<Adm title="止める言葉" on="/admin/words"><Flash text={ok === 'add' ? '足しました。次の送信から止まります。' : ok === 'remove' ? '消しました。次の送信から止まりません。' : null} /><Flash text={c.req.query('e')} bad /><Flash text={wordsText(w)} bad />
     <p class="note">もとからある判定に、言葉を足せます。メッセージとプロフィールを送る前に確かめ、入っていたら止めます。会員には種類だけを伝え、どの言葉で止まったかは伝えません。規約で知らせている3つの種類のほかの目的では、足さないでください。会員の名前や連絡先も入れないでください。</p>
     <form class="form" method="post" action="/admin/words"><label for="word">足す言葉</label><input id="word" name="word" maxlength={LIMITS.wordLength} value={t?.raw ?? ''} required /><p class="note">空白と一部の記号を取り除き、全角と半角、大文字と小文字をそろえてから比べます。</p>
       <label for="kind">種類</label><Options name="kind" all={KINDS} value={t?.kind} /><label for="examples">試す例文(1行に1つ、20個まで、なくてもよい)</label><textarea id="examples" name="examples" rows={4} maxlength={2000}>{t?.examples}</textarea><p class="note">例文は保存しません。</p><button class="btn line">試す</button></form>
     {t ? <Tried t={t} list={list} /> : null}
-    <h2>足した言葉 {list.length}個</h2>{list.length ? <ul class="plain">{list.toReversed().map(([w, kind, when]) => <li><div><b>{w}</b><small>{kind}、{at(when)}に追加</small></div><form method="post" action="/admin/words" data-confirm={`「${w}」を消しますか。この言葉が入ったメッセージを、すぐに送れるようになります。`}><input type="hidden" name="word" value={w} /><input type="hidden" name="do" value="remove" /><button class="btn line small">消す</button></form></li>)}</ul> : <Empty title="足した言葉はありません" />}</Adm>, status);
+    <h2>足した言葉 {list.length}個</h2>{w.lost ? null : list.length ? <ul class="plain">{list.toReversed().map(([w, kind, when]) => <li><div><b>{w}</b><small>{kind}、{at(when)}に追加</small></div><form method="post" action="/admin/words" data-confirm={`「${w}」を消しますか。この言葉が入ったメッセージを、すぐに送れるようになります。`}><input type="hidden" name="word" value={w} /><input type="hidden" name="do" value="remove" /><button class="btn line small">消す</button></form></li>)}</ul> : <Empty title="足した言葉はありません" />}</Adm>, status);
 }
 admin.get('/words', (c) => Words(c));
 admin.post('/words', async (c) => {
   const d = c.get('deps'), f = await c.req.parseBody(), raw = text(f.word, 100), back = (q: string) => c.redirect('/admin/words?' + q, 303), changed = 'e=' + encodeURIComponent('ほかの人が先に変えました。下の一覧を確かめてください。');
+  const w = await readWords(d); if (w.lost) return Words(c, undefined, 400);
   if (f.do === 'remove') return back((await removeWord(d, raw, c.get('admin'))) ? 'ok=remove' : changed);
-  const word = norm(raw), kind = pick(KINDS, f.kind), error = badWord(word, await words(d)) ?? (kind ? null : '種類を選んでください。');
+  const word = norm(raw), kind = pick(KINDS, f.kind), error = badWord(word, w.list) ?? (kind ? null : '種類を選んでください。');
   if (f.do !== 'add' || error || !kind) return Words(c, { raw, word, kind, examples: text(f.examples, 2000), error }, f.do === 'add' ? 400 : 200);
   return back((await addWord(d, word, kind, c.get('admin'))) ? 'ok=add' : changed);
 });

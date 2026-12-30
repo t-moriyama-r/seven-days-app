@@ -107,6 +107,12 @@ test('R3 控えのあとに足した止める言葉も、消した言葉も、�
   k.tick(1000); await word("';むらさきの傘", 'remove'); await word('"みどりの帽子"'); const want = list(k.q); assert.equal(want.length, 2); const p = place(k, saved); assert.notDeepEqual(list(p.q), want);
   const { first } = await p.clean(backup(k)); assert.equal(first['止める言葉'], 1); assert.deepEqual(list(p.q), want); assert.match((await k.adm('/admin/words')).text, /青い風船/);
 });
+test('R3 いまの止める言葉の一覧がこわれているときは、控えのままにする。控えの方がこわれていれば、いまの一覧で直す', async () => {
+  const k = await kit(), list = (q: Kit['q']) => q('SELECT list FROM word_list')[0]?.list ?? null, put = (x: string | null) => (x === null ? k.q('DELETE FROM word_list') : k.q('INSERT OR REPLACE INTO word_list (id,list) VALUES (1,?)', x)), good = JSON.stringify([['青い風船', KINDS[2], 1]]), bad = [null, '', '[["青い', 'null', '{}', '5', '[null]', '[[""]]', JSON.stringify([['青い風船', KINDS[2], 1], ['', KINDS[2], 1]])];
+  const later = (x: Kit) => { x.tick(x.HOUR); x.q("INSERT INTO audit_log (actor,action,at) VALUES ('owner','report_open',?)", x.clock.t); };
+  put(good); const saved = backup(k); later(k); for (const x of bad) { put(x); const p = place(k, saved), { first } = await p.clean(backup(k)); assert.equal(first['止める言葉'], 0, String(x)); assert.equal(list(p.q), good, String(x)); }
+  for (const x of [null, '', '[["青い']) { const k2 = await kit(); k2.q('DELETE FROM word_list'); if (x !== null) k2.q('INSERT INTO word_list (id,list) VALUES (1,?)', x); const old = backup(k2); later(k2); k2.q('INSERT OR REPLACE INTO word_list (id,list) VALUES (1,?)', good); const p = place(k2, old), { first } = await p.clean(backup(k2)); assert.equal(first['止める言葉'], 1, String(x)); assert.equal(list(p.q), good, String(x)); }
+});
 test('R3 運営の記録を当て直す。登録できて待つ必要がなくなった人は、待つ人から消す', async () => {
   const k = await kit(), a = await k.person('女性'), b = await k.person('男性'), out = new k.Person('out@example.test'); await out.login(); await out.req('/start/outside', { area: '関西' }); const saved = backup(k), had = k.q('SELECT * FROM audit_log').length; assert.equal(k.q('SELECT * FROM waitlist').length, 1);
   await out.login(); await out.req('/start/basic', k.basic()); await a.req(`/u/${b.id}/report`, { category: 'そのほか' }); await k.adm(`/admin/reports/${k.q('SELECT id FROM reports')[0].id}`, { do: 'none' }); const log = k.q('SELECT * FROM audit_log'); assert.ok(log.length > had);

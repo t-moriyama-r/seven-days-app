@@ -15,12 +15,14 @@ export type Kind = (typeof KINDS)[number];
 export type Word = [word: string, kind: Kind, at: number];
 /** 会員に出す文。どの言葉で止まったかは書かない */
 const refuse = (kind: Kind) => `${kind}は送れません。`;
+const added = (s: string, words: readonly Word[]) => { const hit = words.find(([w]) => s.includes(w)); return hit ? refuse(hit[1]) : null; };
 export function checkMessage(text: string, words: readonly Word[] = []): string | null {
   const s = norm(text);
   if (MINOR.test(s)) return refuse(KINDS[0]);
   if (MONEY.test(s)) return refuse(KINDS[1]);
   if (SALES.test(s)) return refuse(KINDS[2]);
-  const hit = words.find(([w]) => s.includes(w)); return hit ? refuse(hit[1]) : null;
+  return added(s, words);
 }
+/** もとからある判定は1行ずつ、足した言葉はチャットと同じように全体で確かめる */
 export const checkProfile = (text: string, words: readonly Word[]): string | null =>
-  text.split('\n').map((x) => checkMessage(x, words)).find(Boolean) ?? (CONTACT.test(text.normalize('NFKC').toLowerCase().replace(/[\s-]/g, '')) ? '連絡先やURLはプロフィールに書けません。マッチした相手とのチャットで伝えてください。' : null);
+  text.split('\n').map((x) => checkMessage(x)).find(Boolean) ?? added(norm(text), words) ?? (CONTACT.test(text.normalize('NFKC').toLowerCase().replace(/[\s-]/g, '')) ? '連絡先やURLはプロフィールに書けません。マッチした相手とのチャットで伝えてください。' : null);
