@@ -37,8 +37,8 @@ admin.post('/age/:id', async (c) => {
     if (!validDate(birth)) return back('生年月日を入れてください。');
     if (!(await d.files.get(a.file_key))) return back('画像がまだ読めません。1分ほど待って、もう一度お試しください。');
     if (Number(birth.slice(0, 4)) !== a.birth_year) return back('申告した年と違います。書類で18歳未満と分かるときは「18歳未満なので、止めて情報を消す」を、それ以外は「送り直してもらう」を選んでください。');
-    if (!isAdult(birth, d.now())) { await stopMinor(d, a.person_key); await audit(d, c.get('admin'), 'age_minor', a.user_id); return back('18歳未満のため、利用を止めて、情報を消しました。'); }
-  } else if (f.do === 'minor') { await stopMinor(d, a.person_key); await audit(d, c.get('admin'), 'age_minor', a.user_id); return back('18歳未満のため、利用を止めて、情報を消しました。');
+    if (!isAdult(birth, d.now())) { await stopMinor(d, a.person_key, c.get('admin')); return back('18歳未満のため、利用を止めて、情報を消しました。'); }
+  } else if (f.do === 'minor') { await stopMinor(d, a.person_key, c.get('admin')); return back('18歳未満のため、利用を止めて、情報を消しました。');
   } else if (!(reason = pick(AGE_REJECT, f.reason))) return back('理由を選んでください。');
   const ok = f.do === 'ok', done = ok ? 'approved' : 'rejected', note = randomId();
   // 画像を読む間に、ほかの人が処理したか、本人が退会したかもしれない。まだ待っているときだけ反映し、最後の文で閉じる
@@ -72,7 +72,9 @@ admin.post('/reports/:id', async (c) => {
   const d = c.get('deps'), f = await c.req.parseBody(), r = await one<Rep>(d, `${REP} WHERE r.id=? AND r.status='open'`, c.req.param('id')); if (!r) return c.redirect('/admin/reports', 303);
   const act = ({ none: '問題なし', done: 'すでに止めていた', stop: '利用を止めた', minor: '18歳未満のため止めた' } as Record<string, string>)[String(f.do)]; if (!act) return c.redirect(`/admin/reports/${r.id}`, 303);
   if (f.do === 'stop') await suspendPerson(d, r.target_key); if (f.do === 'minor') await stopMinor(d, r.target_key);
-  await run(d, "UPDATE reports SET status='closed', action=?, closed_at=? WHERE id=?", act, d.now(), r.id); await audit(d, c.get('admin'), 'report_' + f.do, r.id);
+  // 閉じるのと同じまとまりで記録するので、同時に押しても1件になる。18歳未満で止めたことは、ほかの人が先に閉じていても残す
+  const due = "id=?1 AND (status='open' OR (?4='report_minor' AND action<>?2))", p = [r.id, act, d.now(), 'report_' + f.do] as const;
+  await d.db.batch([st(d, `INSERT INTO audit_log (actor,action,target,at) SELECT ?5,?4,id,?3 FROM reports WHERE ${due}`, ...p, c.get('admin')), st(d, `UPDATE reports SET status='closed', action=?2, closed_at=?3 WHERE ${due}`, ...p)]);
   return c.redirect('/admin/reports', 303);
 });
 
