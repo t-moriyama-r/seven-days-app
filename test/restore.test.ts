@@ -196,3 +196,16 @@ test('R3 地域が開いた知らせを送った人は、戻しても、待つ�
     assert.deepEqual(p.q('SELECT area, next_at FROM waitlist ORDER BY area').map((w) => [w.area, w.next_at]), [['北海道', null], ['関西', null]]); await k.adm('/admin/waitlist', { area: '北海道' }); await k.cron(); assert.deepEqual(sent(), ['w5@example.test']);
   } finally { areas.length = n; }
 });
+test('R6 控えのあとに、頼まれて消した会員と待つ人は、戻しても復活しない。登録し直しも断り続ける', async () => {
+  const k = await kit(), a = await k.person('女性', 'あや'), w = new k.Person('wait@example.test'); await a.req('/me/photo', { image: jpeg() }); await w.login(); await w.req('/start/outside', { area: '関西' }); await suspendPerson(k.deps, k.q('SELECT person_key FROM users WHERE id=?', a.id)[0].person_key); const saved = backup(k); k.tick(k.HOUR);
+  for (const p of [a, w]) { const ticket = (await k.adm('/admin/requests', { email: p.email })).text.match(/name="ticket" value="([^"]+)"/)![1]!; assert.match((await k.adm('/admin/requests/delete', { ticket, do: 'delete', sure: '1', email: p.email })).to!, /ok=1/); }
+  const now = backup(k), bans = k.q('SELECT * FROM banned'), p = place(k, saved); assert.ok(p.q('SELECT email_enc FROM users WHERE id=?', a.id)[0].email_enc); assert.equal(p.q('SELECT * FROM waitlist').length, 1); k.mails.length = 0;
+  const { first } = await p.clean(now); assert.deepEqual([first['退会した人'], first['首都圏の外で待つ人']], [1, 1]); const u = p.q('SELECT * FROM users WHERE id=?', a.id)[0]; assert.deepEqual([u.status, u.email_hash, u.email_enc, u.gender], ['left', null, null, null]); assert.equal(p.q('SELECT * FROM profiles').length + p.q('SELECT * FROM photos').length + p.q('SELECT * FROM waitlist').length, 0);
+  assert.equal(k.files.m.size, 0); assert.deepEqual(p.q('SELECT * FROM banned'), bans); assert.deepEqual(k.mails, []); assert.equal(p.q("SELECT * FROM audit_log WHERE action IN ('request_delete','request_wait_delete')").length, 2); assert.equal((await a.login()).status, 400);
+});
+test('R7 控えのあとに新しい登録を止めたことも、始め直したことも、いまのデータに合わせる。いまの設定がなければ、控えのままにする', async () => {
+  for (const [old, now] of [['start', 'stop'], ['stop', 'start']] as const) {
+    const k = await kit(), turn = (to: string) => k.adm('/admin/signup', { do: to }), set = (q: Kit['q']) => q('SELECT stopped,at FROM signup').map((r) => ({ ...r })); await turn(old); const saved = backup(k), was = set(k.q); k.tick(k.HOUR); await turn(now); const want = set(k.q), p = place(k, saved); assert.deepEqual(set(p.q), was);
+    const { first } = await p.clean(backup(k)); assert.equal(first['新しい登録の停止'], 1); assert.deepEqual(set(p.q), want); k.q('DELETE FROM signup'); const back = place(k, saved); assert.equal((await back.clean(backup(k))).first['新しい登録の停止'], 0); assert.deepEqual(set(back.q), was);
+  }
+});

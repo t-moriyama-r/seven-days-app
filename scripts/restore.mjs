@@ -60,7 +60,7 @@ function fix(now, back, have, mark, backMark) {
   // 退会か停止になった人の年齢確認は、お知らせが出ないように、先に閉じておく
   const quiet = all('age_checks').filter((a) => a.status === 'pending' && (gone(known.get(a.user_id)) || (stopped(known.get(a.user_id)) && !have.has(a.file_key)))), closing = new Set(quiet.map((a) => a.id));
   const checks = all('age_checks').filter((a) => a.file_key && !closing.has(a.id)), images = [...photos, ...checks], used = new Set(images.map((x) => x.file_key)), lost = (list) => list.filter((x) => !have.has(x.file_key));
-  const words = (db) => (tables(db).some((t) => t.name === 'word_list') ? rows(db, 'SELECT * FROM word_list') : null), old = words(back);
+  const read = (db, t) => (tables(db).some((x) => x.name === t) ? rows(db, `SELECT * FROM ${t}`) : null), old = read(back, 'word_list'), entry = read(back, 'signup');
   // いまの一覧がこわれているときは、控えの方を残す
   const sound = (w) => { try { const list = JSON.parse(w.list); return Array.isArray(list) && list.every((x) => Array.isArray(x) && typeof x[0] === 'string' && x[0].trim() && typeof x[1] === 'string' && typeof x[2] === 'number'); } catch { return false; } };
   const groups = {
@@ -70,7 +70,7 @@ function fix(now, back, have, mark, backMark) {
     '運営が止めた人': all('users').filter((u) => was(u)?.status === 'suspended' && u.suspended_at !== was(u).suspended_at).map((u) => `UPDATE users SET status='suspended', suspended_at=${was(u).suspended_at} WHERE id=${lit(u.id)};`),
     '停止を解いた人': all('users').filter(lifted).map((u) => `UPDATE users SET status='active', suspended_at=NULL, seen_at=${was(u).seen_at} WHERE id=${lit(u.id)};`),
     '停止を解いた人の、登録を断る印': [...new Set(lifts.map((x) => known.get(x.target).person_key))].filter((k) => bans.has(k) && !barred.has(k)).map((k) => `DELETE FROM banned WHERE person_key=${lit(k)};`),
-    // minor_at、agreed_terms、mail_queue、word_list は、あるときだけ合わせる
+    // minor_at、agreed_terms、mail_queue、word_list、signup は、あるときだけ合わせる
     '18歳未満と分かった印': all('users').filter((u) => 'minor_at' in u && was(u)?.minor_at && u.minor_at !== was(u).minor_at).map((u) => `UPDATE users SET minor_at=${was(u).minor_at} WHERE id=${lit(u.id)};`),
     '規約への同意': all('users').filter((u) => u.gender && !gone(u) && was(u)?.agreed_terms > u.agreed_terms).map((u) => `UPDATE users SET agreed_terms=${was(u).agreed_terms}, agreed_at=${lit(was(u).agreed_at)} WHERE id=${lit(u.id)};`),
     '途中で終わったマッチ': sameMatch((_, x) => x.ended_at !== null && x.end_reason !== 'expired').map(([m, x]) => `UPDATE matches SET ended_at=${x.ended_at}, end_reason=${lit(x.end_reason)} WHERE id=${lit(m.id)};`),
@@ -79,7 +79,8 @@ function fix(now, back, have, mark, backMark) {
     '登録を断る人': [...barred.values()].filter((r) => bans.get(r.person_key)?.until !== r.until).map((r) => insert(back, 'banned', r)), 'ブロック': missing('blocks'), '一度マッチした2人': missing('pairs', (r) => !again.has(`${r.a_key},${r.b_key}`)), '運営の記録': missing('audit_log'),
     // 控えのあとに登録した人の行はないので、だれのことかは照合用の値だけで持つ
     '通報': rows(now, 'SELECT * FROM reports').filter((r) => { const x = reports.get(r.id); return !x || ['status', 'action', 'closed_at', 'note_enc'].some((c) => (x[c] ?? null) !== (r[c] ?? null)); }).map((r) => insert(back, 'reports', { ...r, reporter_id: known.has(r.reporter_id) ? r.reporter_id : null, target_id: known.has(r.target_id) ? r.target_id : null })),
-    '止める言葉': (old && words(now) || []).filter((w) => sound(w) && old[0]?.list !== w.list).map((w) => insert(back, 'word_list', w)),
+    '新しい登録の停止': (entry && read(now, 'signup') || []).filter((s) => entry[0]?.stopped !== s.stopped || entry[0].at !== s.at).map((s) => insert(back, 'signup', s)),
+    '止める言葉': (old && read(now, 'word_list') || []).filter((w) => sound(w) && old[0]?.list !== w.list).map((w) => insert(back, 'word_list', w)),
     // 片付けの間に知らせを送ると、もう送った人を待つ人に戻してしまう。送る時刻を外して、止めておく
     '首都圏の外で待つ人': [...[...waits.values()].filter((w) => columns(back, 'waitlist').some((c) => (w[c.name] ?? null) !== (waiting.get(w.email_hash)?.[c.name] ?? null))).map((w) => insert(back, 'waitlist', w)), ...all('waitlist').filter((w) => !waits.has(w.email_hash)).map((w) => `DELETE FROM waitlist WHERE email_hash=${lit(w.email_hash)};`)],
     'ログイン': ['sessions', 'login_codes'].filter((t) => all(t).length).map((t) => `DELETE FROM ${t};`),

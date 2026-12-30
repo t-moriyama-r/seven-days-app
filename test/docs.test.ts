@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { LEGAL, LIMITS } from '../src/core/config.ts';
+import { DAY, LEGAL, LIMITS } from '../src/core/config.ts';
+import { KEEP_MS } from '../src/week/rules.ts';
 const read = (f: string) => readFileSync(f, 'utf8'), launch = read('docs/launch.md'), operations = read('docs/operations.md');
 
 test('D1 公開の手順に、設定の名前がすべてある。表を当てるのは、アプリの入れ替えより先', () => {
@@ -14,7 +15,7 @@ test('D1 公開の手順に、設定の名前がすべてある。表を当て�
 test('D2 困ったときの手順の日数は、実際の動きと同じ', () => {
   assert.equal(LIMITS.remindEveryHours, 12); // 文書では「半日ごと」と書く
   for (const x of [`書類の画像は${LIMITS.ageImageHours}時間`, `${LIMITS.ageTellHours}時間に1通まで`]) assert.ok(launch.includes(x), x);
-  for (const x of [`${LIMITS.ageImageHours}時間を過ぎると画像が消え`, `情報は${LIMITS.suspendedDays}日で消える`, `閉じてから${LIMITS.reportDays}日で消えます`, `定期の片付けが${LIMITS.cronStopMinutes}分以上、最後まで動いていません`, `規約の案では${LEGAL.closeNoticeDays}日前まで`, `${LIMITS.remindAfterHours}時間を過ぎると、半日ごとに運営へのメールで`, `${LIMITS.ageTellHours}時間に1通まで`]) assert.ok(operations.includes(x), x);
+  for (const x of [`${LIMITS.ageImageHours}時間を過ぎると画像が消え`, `情報は${LIMITS.suspendedDays}日で消える`, `閉じてから${LIMITS.reportDays}日で消えます`, `定期の片付けが${LIMITS.cronStopMinutes}分以上、最後まで動いていません`, `規約の案では${LEGAL.closeNoticeDays}日前まで`, `${LIMITS.remindAfterHours}時間を過ぎると、半日ごとに運営へのメールで`, `${LIMITS.ageTellHours}時間に1通まで`, `マッチが終わってから${KEEP_MS / DAY}日 |`, `情報を消してから${KEEP_MS / DAY}日 |`, `対応が終わってから${LIMITS.reportDays}日 |`, `長くても${LIMITS.personKeyDays / 365}年 |`, `最長${LEGAL.backupDays}日 |`]) assert.ok(operations.includes(x), x);
 });
 test('D3 手順のリンク先のファイルと見出しと、引いた出典の番号がある', () => {
   for (const [name, doc] of [['launch.md', launch], ['operations.md', operations]] as const) {

@@ -35,6 +35,7 @@ export async function makeDeps(env: Env, now = () => Date.now()): Promise<Deps> 
     } },
     session: { read: (c) => getCookie(c, COOKIE), write: (c, t) => setCookie(c, COOKIE, t, { ...OPT, maxAge: LIMITS.sessionDays * 86400 }), clear: (c) => void deleteCookie(c, COOKIE, OPT) },
     client: (c) => c.req.header('CF-Connecting-IP') ?? 'unknown',
+    later: (c, work) => c.executionCtx.waitUntil(work),
     admin: (c) => accessUser(c, env, now()),
     human: env.TURNSTILE_SITE && env.TURNSTILE_SECRET ? { siteKey: env.TURNSTILE_SITE, check: (c, token) => turnstile(c, env.TURNSTILE_SECRET!, token) } : undefined,
   };

@@ -37,7 +37,7 @@ npm run dev
 | `src/core/` | ログイン、年齢確認、暗号化など、7日の決まりに関わらない部分 |
 | `src/week/` | 7日で消える決まり。時間の値は `rules.ts` にある |
 | `src/worker.ts`、`src/platform.ts` | Cloudflareとのつなぎ。Cookie、画像の保存、メール、運営の確認 |
-| `src/routes/` | 画面。`public.tsx`、`member.tsx`、`admin.tsx` |
+| `src/routes/` | 画面。`public.tsx`、`member.tsx`、`admin.tsx`。運営の画面のうち、本人からの頼みごとと、新しい登録の切り替えは `requests.tsx` |
 | `migrations/` | データベースの表 |
 | `demo/` | ブラウザーの中だけで動かす試作版 |
 | `scripts/` | 組み立て、検査、手元で動かす道具。`restore.mjs` と `closed.ts` は、控えから戻すときに使う |
