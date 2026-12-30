@@ -44,7 +44,8 @@ export async function housekeeping(d: Deps): Promise<void> {
   await step('remind', async () => {
     // 見落としを防ぐため、残っている間は半日ごとに運営へ知らせる。急ぐ通報があるときは別に数えるので、ほかの知らせを出したばかりでも遅れない
     const wait = (await one<{ age: number; rep: number; hot: number }>(d, "SELECT (SELECT COUNT(*) FROM age_checks WHERE status='pending' AND submitted_at<=?1) AS age, COUNT(*) AS rep, COALESCE(SUM(category IN (SELECT value FROM json_each(?2))),0) AS hot FROM reports WHERE status='open' AND created_at<=?1", now - LIMITS.remindAfterHours * HOUR, JSON.stringify(URGENT)))!;
-    if ((wait.age || wait.rep) && (await rateLimit(d, wait.hot ? 'tell:hot' : 'tell:rest', 1, LIMITS.remindEveryHours * HOUR))) await (await queueMail(d, null, wait.hot ? URGENT_SUBJECT : OPERATOR_SUBJECT, `確かめていないものが残っています。年齢確認${wait.age}件、通報${wait.rep}件${wait.hot ? `(急ぎ${wait.hot}件)` : ''}です。`)).run();
+    if ((wait.age || wait.rep) && (await rateLimit(d, wait.hot ? 'tell:hot' : 'tell:rest', 1, LIMITS.remindEveryHours * HOUR))) await d.db.batch([await queueMail(d, null, wait.hot ? URGENT_SUBJECT : OPERATOR_SUBJECT, `確かめていないものが残っています。年齢確認${wait.age}件、通報${wait.rep}件${wait.hot ? `(急ぎ${wait.hot}件)` : ''}です。`),
+      ...(wait.hot ? [st(d, "INSERT OR REPLACE INTO rate_limits (k,n,expires_at) VALUES ('tell:rest',1,?)", now + LIMITS.remindEveryHours * HOUR)] : [])]); // ふつうの残りも一緒に知らせたので、そこから半日は重ねて送らない
     await tellStuck(d);
   });
   await step('expire', () => d.db.batch([

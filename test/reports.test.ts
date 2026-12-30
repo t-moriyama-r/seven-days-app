@@ -63,5 +63,11 @@ test('P7 急ぐ通報の知らせは、題だけで急ぎと分かる。続け�
 test('P8 確かめていないものの知らせは、急ぐ通報が残っていれば急ぎの題になり、ほかの知らせを出したばかりでも待たせない。どちらも半日に1回だけ', async () => {
   const k = await kit(), a = await k.person('女性'), b = await k.person('男性'), rest = () => k.mails.filter((m) => /残っています/.test(m.text)).map((m) => [m.subject, m.text.match(/通報.*件/)![0]]); await reported(k, a, b); k.tick(k.HOUR); const hot = await reported(k, a, b, URGENT[0]);
   k.tick(5 * k.HOUR); await k.cron(); assert.deepEqual(rest(), [['運営へのお知らせ', '通報1件']]); k.tick(k.HOUR); await k.cron(); await k.cron(); assert.deepEqual(rest().slice(1), [['【急ぎ】運営へのお知らせ', '通報2件(急ぎ1件']]);
-  k.tick(11 * k.HOUR); await k.cron(); assert.equal(rest().length, 2); k.tick(2 * k.HOUR); await k.cron(); assert.equal(rest().length, 3); await k.adm(`/admin/reports/${hot}`, { do: 'none' }); k.tick(k.HOUR); await k.cron(); await k.cron(); assert.deepEqual(rest().slice(3), [['運営へのお知らせ', '通報1件']]);
+  k.tick(11 * k.HOUR); await k.cron(); assert.equal(rest().length, 2); k.tick(2 * k.HOUR); await k.cron(); assert.equal(rest().length, 3); await k.adm(`/admin/reports/${hot}`, { do: 'none' }); k.tick(12 * k.HOUR); await k.cron(); await k.cron(); assert.deepEqual(rest().slice(3), [['運営へのお知らせ', '通報1件']]);
+});
+test('P9 急ぐ通報の残りを知らせたら、急ぐ通報を片付けた直後に、ふつうの残りの知らせを重ねて送らない', async () => {
+  const k = await kit(), a = await k.person('女性'), b = await k.person('男性'), rest = () => k.mails.filter((m) => /残っています/.test(m.text)).map((m) => m.subject); await reported(k, a, b); const hot = await reported(k, a, b, URGENT[0]), wait = async (ms: number) => { k.tick(ms); await k.cron(); };
+  await wait(6 * k.HOUR); assert.deepEqual(rest(), ['【急ぎ】運営へのお知らせ']); await k.adm(`/admin/reports/${hot}`, { do: 'none' }); await wait(5 * 60_000); await wait(11 * k.HOUR); assert.equal(rest().length, 1); await wait(k.HOUR); await k.cron(); assert.deepEqual(rest().slice(1), ['運営へのお知らせ']);
+  // ふつうの知らせの半日が切れる直前に、急ぐ通報の分を送ったときも、そこから半日あける
+  await reported(k, a, b, URGENT[1]); await wait(12 * k.HOUR - 60_000); assert.deepEqual(rest().slice(2), ['【急ぎ】運営へのお知らせ']); await k.adm(`/admin/reports/${k.q("SELECT id FROM reports WHERE status='open' ORDER BY created_at DESC")[0].id}`, { do: 'none' }); await wait(2 * 60_000); assert.equal(rest().length, 3); await wait(12 * k.HOUR); assert.equal(rest().length, 4);
 });
