@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { checkMessage } from '../src/core/moderation.ts';
 import { cleanJpeg } from '../src/core/util.ts';
+import { STOP_REASONS } from '../src/core/stop.ts';
 import { leave } from '../src/week/match.ts';
 import { jpeg, kit } from './kit.ts';
 
@@ -68,7 +69,7 @@ test('A15 同じ日にマッチした分も、送ったいいねとして数え�
 });
 test('A16 通報された人が退会して登録し直しても、止められる', async () => {
   const k = await kit(), { a, b, id } = await k.couple(); await a.req(`/report/${id}`, { category: 'そのほか' }); await b.req('/me/leave', {}); const b2 = await k.person('男性', '別の名前', b.email), rid = k.q('SELECT id FROM reports')[0].id;
-  assert.match((await k.adm(`/admin/reports/${rid}`)).text, /この会員を止める/); await k.adm(`/admin/reports/${rid}`, { do: 'stop' });
+  assert.match((await k.adm(`/admin/reports/${rid}`)).text, /この会員を止める/); await k.adm(`/admin/reports/${rid}`, { do: 'stop', why: STOP_REASONS[0] });
   assert.equal((await b2.req('/home')).to, '/login'); assert.match((await b2.login()).text, /利用できません/);
 });
 test('A17 首都圏の外で待っていた記録は、登録したときと退会したときに消える', async () => {
@@ -81,7 +82,7 @@ test('A18 画像を消すのに失敗しても退会でき、あとで必ず消�
   assert.equal((await a.req('/me/leave', {})).to, '/'); await k.cron(); assert.equal(k.files.m.size, 1); k.files.delete = del; k.tick(2 * k.HOUR); await k.cron(); assert.equal(k.files.m.size, 0); assert.equal(k.q('SELECT * FROM file_drafts').length, 0);
 });
 test('A19 止めた人の情報は90日、登録の途中の情報は30日で消える', async () => {
-  const k = await kit(), { a, b, id } = await k.couple(), p = new k.Person('half@example.test'); await p.login(); await a.req(`/report/${id}`, { category: 'そのほか' }); await k.adm(`/admin/reports/${k.q('SELECT id FROM reports')[0].id}`, { do: 'stop' });
+  const k = await kit(), { a, b, id } = await k.couple(), p = new k.Person('half@example.test'); await p.login(); await a.req(`/report/${id}`, { category: 'そのほか' }); await k.adm(`/admin/reports/${k.q('SELECT id FROM reports')[0].id}`, { do: 'stop', why: STOP_REASONS[0] });
   const mailOf = (x: string) => k.q('SELECT email_enc FROM users WHERE id=?', x)[0]?.email_enc ?? null;
   k.tick(29 * k.DAY); await k.cron(); assert.ok(mailOf(p.id)); k.tick(2 * k.DAY); await k.cron(); assert.equal(mailOf(p.id), null); assert.ok(mailOf(a.id)); assert.ok(mailOf(b.id)); k.tick(60 * k.DAY); await k.cron(); assert.equal(mailOf(b.id), null); assert.match((await b.login()).text, /利用できません/);
 });

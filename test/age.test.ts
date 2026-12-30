@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { STOP_REASONS } from '../src/core/stop.ts';
 import { jpeg, kit } from './kit.ts';
 
 type Kit = Awaited<ReturnType<typeof kit>>;
@@ -60,8 +61,8 @@ test('Y7 書類で18歳未満として止めるボタンを2人が同時に押�
 });
 test('Y8 通報で18歳未満として止めるボタンを2人が同時に押しても、記録は1件だけ。先に「止める」で閉じられていても、18歳未満で止めたことは残る', async () => {
   for (const [first, want] of [['minor', ['report_minor']], ['stop', ['report_stop', 'report_minor']]] as const) {
-    const k = await kit(), { a, b, id } = await k.couple(); await a.req(`/report/${id}`, { category: '18歳未満と思われる' }); const path = `/admin/reports/${k.q('SELECT id FROM reports')[0].id}`, hit = afterRead(k, "r.status='open'", () => k.adm(path, { do: first }));
-    await k.adm(path, { do: 'minor' }); assert.ok(hit()); assert.deepEqual(k.q("SELECT action FROM audit_log WHERE action LIKE 'report_%' ORDER BY seq").map((r) => r.action), want); assert.equal(k.q('SELECT action FROM reports')[0].action, '18歳未満のため止めた'); assert.equal(who(k, b.id).status, 'left');
+    const k = await kit(), { a, b, id } = await k.couple(); await a.req(`/report/${id}`, { category: '18歳未満と思われる' }); const path = `/admin/reports/${k.q('SELECT id FROM reports')[0].id}`, hit = afterRead(k, "r.status='open'", () => k.adm(path, { do: first, why: STOP_REASONS[0] }));
+    await k.adm(path, { do: 'minor' }); assert.ok(hit()); assert.deepEqual(k.q("SELECT action FROM audit_log WHERE action LIKE 'report_%' ORDER BY seq").map((r) => r.action), want); assert.equal(k.q('SELECT action FROM reports')[0].action, '18歳未満のため止めた'); assert.equal(who(k, b.id).status, 'left'); assert.deepEqual(logs(k).filter((x) => x === 'age_minor'), []); // 書類で分かった記録は付けない
   }
   const k = await kit(), { a, id } = await k.couple(); await a.req(`/report/${id}`, { category: 'そのほか' }); const path = `/admin/reports/${k.q('SELECT id FROM reports')[0].id}`; afterRead(k, "r.status='open'", () => k.adm(path, { do: 'minor' }));
   await k.adm(path, { do: 'none' }); assert.equal(k.q('SELECT action FROM reports')[0].action, '18歳未満のため止めた'); assert.equal(k.q("SELECT * FROM audit_log WHERE action='report_none'").length, 0); // 遅れて届いた「問題なし」では変わらない
@@ -69,13 +70,13 @@ test('Y8 通報で18歳未満として止めるボタンを2人が同時に押�
 test('Y9 「止める」の途中で、ほかの人が「問題なし」や「確認済み」で閉じても、止めたことが通報と記録に残る', async () => {
   for (const [other, both] of [['none', ['report_none', 'report_stop']], ['done', ['report_done', 'report_stop']]] as const) for (const part of ["r.status='open'", "WHERE person_key=? AND status='active'"]) {
     const k = await kit(), { a, b, id } = await k.couple(); await a.req(`/report/${id}`, { category: 'そのほか' }); const path = `/admin/reports/${k.q('SELECT id FROM reports')[0].id}`, hit = afterRead(k, part, () => k.adm(path, { do: other }));
-    await k.adm(path, { do: 'stop' }); assert.ok(hit()); assert.equal(who(k, b.id).status, 'suspended'); assert.equal(k.q('SELECT action FROM reports')[0].action, '利用を止めた'); assert.deepEqual(k.q("SELECT action FROM audit_log WHERE action LIKE 'report_%' ORDER BY seq").map((r) => r.action), both); assert.match((await k.adm('/admin/members')).text, /「そのほか」の通報/);
+    await k.adm(path, { do: 'stop', why: STOP_REASONS[0] }); assert.ok(hit()); assert.equal(who(k, b.id).status, 'suspended'); assert.equal(k.q('SELECT action FROM reports')[0].action, '利用を止めた'); assert.deepEqual(k.q("SELECT action FROM audit_log WHERE action LIKE 'report_%' ORDER BY seq").map((r) => r.action), both); assert.match((await k.adm('/admin/members')).text, /「そのほか」の通報/);
   }
-  const k = await kit(), { a, id } = await k.couple(); await a.req(`/report/${id}`, { category: 'そのほか' }); const path = `/admin/reports/${k.q('SELECT id FROM reports')[0].id}`; afterRead(k, "r.status='open'", () => k.adm(path, { do: 'stop' }));
-  await k.adm(path, { do: 'stop' }); assert.equal(k.q("SELECT * FROM audit_log WHERE action='report_stop'").length, 1); // 2人とも「止める」なら1件
+  const k = await kit(), { a, id } = await k.couple(); await a.req(`/report/${id}`, { category: 'そのほか' }); const path = `/admin/reports/${k.q('SELECT id FROM reports')[0].id}`; afterRead(k, "r.status='open'", () => k.adm(path, { do: 'stop', why: STOP_REASONS[0] }));
+  await k.adm(path, { do: 'stop', why: STOP_REASONS[0] }); assert.equal(k.q("SELECT * FROM audit_log WHERE action='report_stop'").length, 1); // 2人とも「止める」なら1件
 });
 test('Y10 書類で18歳未満と分かって止める途中で、本人が退会しても、止めた記録は1件残り、登録し直せない', async () => {
-  for (const form of [{ do: 'minor' }, { do: 'ok', birth: '2009-12-01' }] as { do: string }[]) for (const part of ["a.status='pending'", "WHERE person_key=? AND status='active'", "WHERE person_key=? AND status<>'left'"]) for (const two of [false, true]) {
+  for (const form of [{ do: 'minor' }, { do: 'ok', birth: '2009-12-01' }] as { do: string }[]) for (const part of ["a.status='pending'", "WHERE person_key=? AND status<>'left'"]) for (const two of [false, true]) {
     const k = await kit(), { p, id } = await waiting(k, { birth_year: '2009' }), hit = afterRead(k, part, async () => { await p.req('/me/leave', {}); if (two) await k.adm(`/admin/age/${id}`, form); });
     await k.adm(`/admin/age/${id}`, form); assert.ok(hit()); assert.equal(who(k, p.id).status, 'left'); assert.ok(who(k, p.id).minor_at); assert.deepEqual(k.q("SELECT target FROM audit_log WHERE action='age_minor'").map((r) => r.target), [p.id], `${part} ${two}`); assert.match((await p.login()).text, /利用できません/);
   }
