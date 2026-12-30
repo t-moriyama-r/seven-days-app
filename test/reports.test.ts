@@ -15,8 +15,8 @@ test('P1 18歳未満と、危険な目にあったという通報が上に出る
   const k = await kit(), a = await k.person('女性'), b = await k.person('男性', 'けんた'), got: Record<string, string> = {}; assert.ok(URGENT.every((x) => REPORT.includes(x)));
   for (const c of [OTHER, REPORT[1], REPORT[5], REPORT[0], REPORT[2], REPORT[1]]) { const id = await reported(k, a, b, c); got[got[c] ? c + '2' : c] = id; k.tick(k.HOUR); }
   const order = [REPORT[1], REPORT[0], REPORT[1] + '2', OTHER, REPORT[5], REPORT[2]].map((c) => got[c]!), page = await k.adm('/admin/reports'); assert.deepEqual(ids(page.text), order); assert.equal(page.text.match(/急ぎ /g)!.length, 3);
-  for (const id of [order[3]!, order[0]!]) { await k.adm(`/admin/reports/${id}`, { do: 'none' }); k.tick(1000); }
-  assert.deepEqual(ids((await k.adm('/admin/reports')).text), [order[1], order[2], order[4], order[5]]); const done = await k.adm('/admin/reports/done'); assert.deepEqual(ids(done.text), [order[0], order[3]]); assert.match(done.text, /問題なし/);
+  for (const id of [order[0]!, order[4]!, order[3]!]) { await k.adm(`/admin/reports/${id}`, { do: 'none' }); k.tick(1000); } // 届いたのが2番目、3番目、1番目のものの順に処理する。届いた順とも、その逆とも違う
+  assert.deepEqual(ids((await k.adm('/admin/reports')).text), [order[1], order[2], order[5]]); const done = await k.adm('/admin/reports/done'); assert.deepEqual(ids(done.text), [order[3], order[4], order[0]]); assert.match(done.text, /問題なし/);
 });
 test('P2 未対応が50件をこえても、急ぐ通報は1画面目の先頭に出る。残りは次の画面で見られる', async () => {
   const k = await kit(), t = k.clock.t; assert.match((await k.adm('/admin/reports')).text, /未対応の通報はありません/); pile(k, 'old', 60, OTHER, t - 9 * k.DAY); pile(k, 'hot', 1, REPORT[0], t - 1);
@@ -44,4 +44,24 @@ test('P5 メモは、ほかの人が先に書きかえていたら上書きせ�
   assert.equal((await a.req(path + '/note', { note: '会員が書いた', seen: old })).status, 404); assert.equal(note(), null); await k.adm(path + '/note', { note: '1人目', seen: old }); const kept = note(); k.tick(1000);
   const r = await k.adm(path + '/note', { note: '2人目', seen: old }); assert.equal(r.status, 200); assert.match(r.text, /先にメモを書きかえました/); assert.match(r.text, /<p class="box">1人目<\/p>/); assert.match(r.text, /<textarea[^>]*>2人目<\/textarea>/); assert.equal(note(), kept);
   assert.equal((await k.adm(path + '/note', { note: '1人目と2人目', seen: r.text.match(/name="seen" value="(\d+)"/)![1]! })).to, path + '?ok=1'); k.tick(1000); await k.adm(path + '/note', { note: ' ', seen: await seen() }); assert.equal(note(), null); assert.doesNotMatch((await k.adm('/admin/reports')).text, /メモあり/);
+});
+test('P6 同じ人への通報に、通報した人の数が出る。登録し直した人は1人と数え、だれか分からなくなったら「以上」と出す。消えた通報が件数に入らないことも書く', async () => {
+  const k = await kit(), a = await k.person('女性', 'あや'), c = await k.person('女性', 'まゆ'), b = await k.person('男性', 'けんた'), list = async () => (await k.adm('/admin/reports')).text, first = await reported(k, a, b), open = async () => (await k.adm(`/admin/reports/${first}`)).text;
+  assert.doesNotMatch(await list(), /通報した人は/); assert.match(await open(), /これだけです。処理してから90日たった通報は消えるので、件数に入りません。/); assert.match(await list(), /処理してから90日たった通報は消える/);
+  await reported(k, a, b); const both = async (n: number, who: string) => { assert.ok((await list()).includes(`この人への通報は${n}件(未対応${n}件)、通報した人は${who}</small>`), `${n} ${who}`); assert.ok((await open()).includes(`これを入れて${n}件です。うち${n}件は、まだ対応していません。通報した人は${who}です。`), `${n} ${who}`); };
+  await both(2, '1人'); await reported(k, c, b); await both(3, '2人'); await a.req('/me/leave', {}); const again = await k.person('女性', 'べつの名前', a.email); assert.notEqual(again.id, a.id); await reported(k, again, b); await both(4, '2人');
+  await again.req('/me/leave', {}); k.tick(31 * k.DAY); await k.cron(); await both(4, '1人以上'); for (const t of [await list(), await open()]) assert.doesNotMatch(t, /あや|まゆ|べつの名前/); // だれが通報したかは出さない
+  k.q('UPDATE reports SET reporter_id=NULL'); await both(4, '1人以上');
+});
+test('P7 急ぐ通報の知らせは、題だけで急ぎと分かる。続けて届いても、ほかの知らせの直後でも、1件ごとにすぐ届く。中身と名前は書かない', async () => {
+  const k = await kit(), a = await k.person('女性', 'あや'), b = await k.person('男性', 'けんた'), own = () => k.mails.filter((m) => m.to === 'owner@example.test'), HOT = '【急ぎ】運営へのお知らせ'; k.mails.length = 0;
+  for (const c of [OTHER, URGENT[0], URGENT[1], REPORT[5], URGENT[0]]) { const n = own().length; await reported(k, a, b, c, { detail: '秘密の話' }); assert.equal(own().length, n + 1, c); } assert.deepEqual(own().map((m) => m.subject), ['運営へのお知らせ', HOT, HOT, '運営へのお知らせ', HOT]);
+  for (const m of own()) { const t = `${m.subject}\n${m.text}`; assert.doesNotMatch(t, /あや|けんた|秘密|18歳|危険|example/); for (const c of REPORT) assert.ok(!t.includes(c)); }
+  // 送れなくても、控えの題は変わらない。控えにも、そのままの文は残らない
+  const send = k.deps.mailer.send, n = own().length; k.deps.mailer.send = async () => { throw new Error('止まっています'); }; await reported(k, a, b, URGENT[1]); assert.doesNotMatch(JSON.stringify(k.q('SELECT * FROM mail_queue')), /急/); k.deps.mailer.send = send; k.tick(5 * 60_000); await k.cron(); assert.deepEqual(own().slice(n).map((m) => m.subject), [HOT]);
+});
+test('P8 確かめていないものの知らせは、急ぐ通報が残っていれば急ぎの題になり、ほかの知らせを出したばかりでも待たせない。どちらも半日に1回だけ', async () => {
+  const k = await kit(), a = await k.person('女性'), b = await k.person('男性'), rest = () => k.mails.filter((m) => /残っています/.test(m.text)).map((m) => [m.subject, m.text.match(/通報.*件/)![0]]); await reported(k, a, b); k.tick(k.HOUR); const hot = await reported(k, a, b, URGENT[0]);
+  k.tick(5 * k.HOUR); await k.cron(); assert.deepEqual(rest(), [['運営へのお知らせ', '通報1件']]); k.tick(k.HOUR); await k.cron(); await k.cron(); assert.deepEqual(rest().slice(1), [['【急ぎ】運営へのお知らせ', '通報2件(急ぎ1件']]);
+  k.tick(11 * k.HOUR); await k.cron(); assert.equal(rest().length, 2); k.tick(2 * k.HOUR); await k.cron(); assert.equal(rest().length, 3); await k.adm(`/admin/reports/${hot}`, { do: 'none' }); k.tick(k.HOUR); await k.cron(); await k.cron(); assert.deepEqual(rest().slice(3), [['運営へのお知らせ', '通報1件']]);
 });

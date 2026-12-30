@@ -67,21 +67,24 @@ admin.get('/photos', async (c) => { const list = await all<{ user_id: string; fi
 admin.get('/photos/:id', async (c) => { const d = c.get('deps'), p = await one<{ file_key: string }>(d, 'SELECT file_key FROM photos WHERE user_id=?', c.req.param('id')), b = p && (await readFile(d, p.file_key)); return b ? c.body(b, 200, { 'Content-Type': 'image/jpeg' }) : c.notFound(); });
 // 見ていた写真だけを公開する。確かめる間に差し替わったら何もしない
 admin.post('/photos/:id', async (c) => { const d = c.get('deps'), f = await c.req.parseBody(); await run(d, "UPDATE photos SET status=? WHERE user_id=? AND file_key=? AND status='pending'", f.do === 'ok' ? 'approved' : 'rejected', c.req.param('id'), String(f.seen ?? '')); await audit(d, c.get('admin'), 'photo_' + f.do, c.req.param('id')); return c.redirect('/admin/photos', 303); });
-interface Rep { id: string; target_key: string; target_name: string; category: string; detail_enc: string | null; evidence_enc: string | null; note_enc: string | null; note_at: number | null; status: string; action: string | null; created_at: number; closed_at: number | null; banned: number; active: number; minor: number; n: number; open: number }
-/** 同じ人への通報は、登録し直しても変わらない照合用の値で数える */
+interface Rep { id: string; target_key: string; target_name: string; category: string; detail_enc: string | null; evidence_enc: string | null; note_enc: string | null; note_at: number | null; status: string; action: string | null; created_at: number; closed_at: number | null; banned: number; active: number; minor: number; n: number; open: number; people: number; unknown: number }
+/** 同じ人への通報は、登録し直しても変わらない照合用の値で数える。people は通報した人の数で、登録し直した人は1人と数える。unknown は、退会して情報が消え、だれか分からない通報の数 */
 const REP = `SELECT r.*, EXISTS (SELECT 1 FROM banned b WHERE b.person_key=r.target_key) AS banned, EXISTS (SELECT 1 FROM users u WHERE u.person_key=r.target_key AND u.status='active') AS active, EXISTS (SELECT 1 FROM users u WHERE u.person_key=r.target_key AND u.minor_at IS NOT NULL) AS minor,
-  (SELECT COUNT(*) FROM reports x WHERE x.target_key=r.target_key) AS n, (SELECT COUNT(*) FROM reports x WHERE x.target_key=r.target_key AND x.status='open') AS open FROM reports r`;
+  (SELECT COUNT(*) FROM reports x WHERE x.target_key=r.target_key) AS n, (SELECT COUNT(*) FROM reports x WHERE x.target_key=r.target_key AND x.status='open') AS open,
+  (SELECT COUNT(DISTINCT u.person_key) FROM reports x JOIN users u ON u.id=x.reporter_id WHERE x.target_key=r.target_key) AS people, (SELECT COUNT(*) FROM reports x WHERE x.target_key=r.target_key AND x.reporter_id IS NULL) AS unknown FROM reports r`;
+const byWhom = (r: Pick<Rep, 'people' | 'unknown'>) => `通報した人は${Math.max(r.people, 1)}人${r.unknown ? '以上' : ''}`;
+const GONE = `処理してから${LIMITS.reportDays}日たった通報は消えるので、件数に入りません。`;
 const halted = (r: Rep) => !!r.banned && !r.active; // 止める途中で失敗して、まだ使えているなら、もう一度止められるようにする
 /** 受付からの時間。分より下は切り捨てる */
 const waited = (r: { created_at: number }, now: number) => { const ms = now - r.created_at; return ms < 60_000 ? '1分未満' : leftLabel(ms - (ms % 60_000)); };
-type Listed = Pick<Rep, 'id' | 'target_name' | 'category' | 'created_at' | 'n' | 'open'> & { urgent: number; noted: number };
+type Listed = Pick<Rep, 'id' | 'target_name' | 'category' | 'created_at' | 'n' | 'open' | 'people' | 'unknown'> & { urgent: number; noted: number };
 /** 未対応の通報。急ぐものが先で、同じ重さの中では、待っている時間の長い順。会話の入った重い列は読まない */
 const waitingReports = (d: Deps, limit: number, from: number) => all<Listed>(d, `WITH l AS (SELECT id, target_key, target_name, category, created_at, note_enc IS NOT NULL AS noted, category IN (SELECT value FROM json_each(?1)) AS urgent FROM reports WHERE status='open' ORDER BY urgent DESC, created_at, id LIMIT ?2 OFFSET ?3)
-  SELECT l.*, c.n, c.open FROM l JOIN (SELECT target_key, COUNT(*) AS n, SUM(status='open') AS open FROM reports WHERE target_key IN (SELECT target_key FROM l) GROUP BY target_key) c ON c.target_key=l.target_key ORDER BY urgent DESC, created_at, id`, JSON.stringify(URGENT), limit, from);
+  SELECT l.*, c.n, c.open, c.people, c.unknown FROM l JOIN (SELECT x.target_key, COUNT(*) AS n, SUM(x.status='open') AS open, COUNT(DISTINCT u.person_key) AS people, SUM(x.reporter_id IS NULL) AS unknown FROM reports x LEFT JOIN users u ON u.id=x.reporter_id WHERE x.target_key IN (SELECT target_key FROM l) GROUP BY x.target_key) c ON c.target_key=l.target_key ORDER BY urgent DESC, created_at, id`, JSON.stringify(URGENT), limit, from);
 admin.get('/reports', async (c) => {
   const d = c.get('deps'), from = skip(c.req.query('p')), list = await waitingReports(d, PAGE + 1, from); if (from && !list.length) return c.redirect('/admin/reports', 303);
-  return c.html(<Adm title="通報" on="/admin/reports"><p class="note">まだ対応していない通報です。「{URGENT.join('」と「')}」を上に出し、それぞれ、待っている時間の長い順に並べます。<a href="/admin/reports/done">処理済みの通報</a></p>
-    {list.length ? <ul class="plain">{list.slice(0, PAGE).map((r) => <li><div><b>{r.urgent ? <span class="hot">急ぎ </span> : null}{r.target_name}さんについて</b><small>{r.category}、受付から{waited(r, d.now())}{r.n > 1 ? `、この人への通報は${r.n}件(未対応${r.open}件)` : ''}{r.noted ? '、メモあり' : ''}</small></div><a class="btn line small" href={`/admin/reports/${r.id}`}>確かめる</a></li>)}</ul> : <Empty title="未対応の通報はありません" />}<Pager path="/admin/reports" from={from} more={list.length > PAGE} back={`前の${PAGE}件`} next={`次の${PAGE}件`} /></Adm>);
+  return c.html(<Adm title="通報" on="/admin/reports"><p class="note">まだ対応していない通報です。「{URGENT.join('」と「')}」を上に出し、それぞれ、待っている時間の長い順に並べます。{GONE}<a href="/admin/reports/done">処理済みの通報</a></p>
+    {list.length ? <ul class="plain">{list.slice(0, PAGE).map((r) => <li><div><b>{r.urgent ? <span class="hot">急ぎ </span> : null}{r.target_name}さんについて</b><small>{r.category}、受付から{waited(r, d.now())}{r.n > 1 ? `、この人への通報は${r.n}件(未対応${r.open}件)、${byWhom(r)}` : ''}{r.noted ? '、メモあり' : ''}</small></div><a class="btn line small" href={`/admin/reports/${r.id}`}>確かめる</a></li>)}</ul> : <Empty title="未対応の通報はありません" />}<Pager path="/admin/reports" from={from} more={list.length > PAGE} back={`前の${PAGE}件`} next={`次の${PAGE}件`} /></Adm>);
 });
 admin.get('/reports/done', async (c) => {
   const from = skip(c.req.query('p')), list = await all<Rep>(c.get('deps'), "SELECT id, target_name, category, action, closed_at FROM reports WHERE status='closed' ORDER BY closed_at DESC, id LIMIT ? OFFSET ?", PAGE + 1, from);
@@ -99,7 +102,7 @@ async function Report(c: C, id: string, error?: string, draft?: string) {
   const talk = r.evidence_enc ? (JSON.parse(await d.keys.open('evidence:' + r.id, r.evidence_enc)) as { by: string; at: number; text: string }[]) : null, note = r.note_enc ? await d.keys.open('report_note:' + r.id, r.note_enc) : '';
   const open = r.status === 'open', to = `/admin/reports/${r.id}`, seen = open ? null : <input type="hidden" name="seen" value={r.closed_at!} />, canMinor = open || !r.minor; // 終わった通報からも止められる。seen は、見ていた結果の時刻
   return c.html(<Adm title={`${r.target_name}さんへの通報`} on="/admin/reports"><Flash text={c.req.query('ok') ? 'メモを保存しました。' : null} /><Flash text={error} bad /><p>{r.category}、{at(r.created_at)}に受付{r.status === 'open' ? `(受付から${waited(r, d.now())})` : ''}</p>
-    <p>{r.n > 1 ? `この人への通報は、これを入れて${r.n}件です。${r.open ? `うち${r.open}件は、まだ対応していません。` : 'すべて対応しています。'}同じメールアドレスで登録し直していても、合わせて数えます。` : 'この人への通報は、これだけです。'}</p>{r.detail_enc ? <p class="box">{await d.keys.open('report:' + r.id, r.detail_enc)}</p> : null}
+    <p>{r.n > 1 ? `この人への通報は、これを入れて${r.n}件です。${r.open ? `うち${r.open}件は、まだ対応していません。` : 'すべて対応しています。'}${byWhom(r)}です。同じメールアドレスで登録し直していても、合わせて数えます。` : 'この人への通報は、これだけです。'}{GONE}</p>{r.detail_enc ? <p class="box">{await d.keys.open('report:' + r.id, r.detail_enc)}</p> : null}
     <h2>添えられた会話</h2>{talk ? <ul class="evidence">{talk.map((m) => <li class={m.by === '相手' ? 'target' : ''}><small>{m.by} {at(m.at)}</small><p>{m.text}</p></li>)}</ul> : <p class="note">会話は添えられていません。</p>}
     <h2>運営だけのメモ</h2>{draft === undefined ? null : <p class="box">{note || 'いまのメモはありません。'}</p>}<form class="form" method="post" action={`/admin/reports/${r.id}/note`}><input type="hidden" name="seen" value={r.note_at ?? ''} /><textarea name="note" rows={4} maxlength={LIMITS.noteLength} aria-label="運営だけのメモ">{draft ?? note}</textarea><p class="note">会員には見えません。対応を選ぶ前に保存してください。この通報と一緒に、対応が終わってから{LIMITS.reportDays}日で消えます。{r.note_at ? `最後に書いたのは${at(r.note_at)}です。` : ''}</p><button class="btn line">メモを保存する</button></form>
     <h2>対応</h2>
@@ -139,7 +142,7 @@ admin.get('/members', async (c) => {
 admin.get('/members/:id', async (c) => {
   const d = c.get('deps'), m = await stoppedMember(d, c.req.param('id')); if (!m) return c.notFound();
   const { n, open } = await reportsOn(d, m.id), others = n - (!m.found && m.category ? 1 : 0); // 止めた理由の通報は、上に出しているので数えない
-  return c.html(<Adm title={`${nameOf(m)}の停止を解く`} on="/admin/members"><Flash text={c.req.query('e')} bad /><p><Why m={m} now={d.now()} />。</p><p>{others ? `ほかの通報が${others}件あります。${open ? `うち${open}件は、まだ確かめていません。` : 'すべて確かめています。'}` : 'ほかの通報はありません。'}</p><p class="note">解くと、同じメールアドレスでまた使えます。停止で終わったマッチは戻りません。</p>
+  return c.html(<Adm title={`${nameOf(m)}の停止を解く`} on="/admin/members"><Flash text={c.req.query('e')} bad /><p><Why m={m} now={d.now()} />。</p><p>{others ? `ほかの通報が${others}件あります。${open ? `うち${open}件は、まだ確かめていません。` : 'すべて確かめています。'}` : 'ほかの通報はありません。'}{GONE}</p><p class="note">解くと、同じメールアドレスでまた使えます。停止で終わったマッチは戻りません。</p>
     <form class="form" method="post" action={`/admin/members/${m.id}`} data-confirm={`${nameOf(m)}の停止を解きますか。また使えるようになります。`}><label for="why">停止を解く理由</label><input id="why" name="why" maxlength={200} required /><p class="note">理由は操作の記録に1年残ります。ニックネーム、連絡先、会話の中身など、会員の情報は書かないでください。</p><button class="btn">停止を解く</button></form><p class="note"><a href={`/admin/find/${m.id}`}>18歳未満と分かったとき</a></p></Adm>);
 });
 admin.post('/members/:id', async (c) => {
@@ -171,7 +174,7 @@ admin.get('/find/:id', async (c) => {
   const d = c.get('deps'), m = await foundMember(d, c.req.param('id')); if (!m) return c.notFound(); await audit(d, c.get('admin'), 'member_open', m.id);
   const to = `/admin/find/${m.id}`, left = m.status === 'left';
   return c.html(<Adm title={left ? '退会した会員' : nameOf(m)} on="/admin/find"><Flash text={c.req.query('e')} bad />{m.id === c.req.param('id') ? null : <p class="note">この会員は、退会して登録し直しています。いまの登録を出しています。</p>}<Person m={m} />
-    {m.open ? <p class="note">未対応の通報があります。止めたあとも残るので、<a href="/admin/reports">通報</a>から確かめてください。</p> : null}
+    {m.open ? <p class="note">未対応の通報があります。止めたあとも残るので、<a href="/admin/reports">通報</a>から確かめてください。</p> : null}<p class="note">{GONE}</p>
     {m.status === 'suspended' ? <p>もう止めています。<a href={`/admin/members/${m.id}`}>停止を解く画面</a></p> : left && m.banned ? <p>同じメールアドレスでは、登録し直せません。</p> : <><h2>規約に反しているとき</h2><form class="form" method="post" action={to}><input type="hidden" name="do" value={left ? 'ban' : 'stop'} /><label for="why">止める理由</label><Options name="why" all={STOP_REASONS} />
       {left ? <p class="note">理由は、操作の記録に残します。退会しているので、本人には知らせません。</p> : <><p class="note">理由は、操作の記録に残し、本人にメールで知らせます。だれから聞いたか分かりそうなときや、仕返しのおそれがあるときは、下に印を付けてください。</p><label class="agree"><input type="checkbox" name="quiet" value="1" /><span>{STOP_QUIET}</span></label></>}
       <button class="btn danger">{left ? '退会した相手が登録し直せないようにする' : 'この会員を止める'}</button></form></>}
@@ -215,7 +218,7 @@ async function Words(c: C, t?: Trial, status: 200 | 400 = 200) {
     <form class="form" method="post" action="/admin/words"><label for="word">足す言葉</label><input id="word" name="word" maxlength={LIMITS.wordLength} value={t?.raw ?? ''} required /><p class="note">空白と一部の記号を取り除き、全角と半角、大文字と小文字をそろえてから比べます。</p>
       <label for="kind">種類</label><Options name="kind" all={KINDS} value={t?.kind} /><label for="examples">試す例文(1行に1つ、20個まで、なくてもよい)</label><textarea id="examples" name="examples" rows={4} maxlength={2000}>{t?.examples}</textarea><p class="note">例文は保存しません。</p><button class="btn line">試す</button></form>
     {t ? <Tried t={t} list={list} /> : null}
-    <h2>足した言葉 {list.length}個</h2>{w.lost ? null : list.length ? <ul class="plain">{list.toReversed().map(([w, kind, when]) => <li><div><b>{w}</b><small>{kind}、{at(when)}に追加</small></div><form method="post" action="/admin/words" data-confirm={`「${w}」を消しますか。この言葉が入ったメッセージを、すぐに送れるようになります。`}><input type="hidden" name="word" value={w} /><input type="hidden" name="do" value="remove" /><button class="btn line small">消す</button></form></li>)}</ul> : <Empty title="足した言葉はありません" />}</Adm>, status);
+    <h2>足した言葉{w.lost ? '' : ` ${list.length}個`}</h2>{w.lost ? null : list.length ? <ul class="plain">{list.toReversed().map(([w, kind, when]) => <li><div><b>{w}</b><small>{kind}、{at(when)}に追加</small></div><form method="post" action="/admin/words" data-confirm={`「${w}」を消しますか。この言葉が入ったメッセージを、すぐに送れるようになります。`}><input type="hidden" name="word" value={w} /><input type="hidden" name="do" value="remove" /><button class="btn line small">消す</button></form></li>)}</ul> : <Empty title="足した言葉はありません" />}</Adm>, status);
 }
 admin.get('/words', (c) => Words(c));
 admin.post('/words', async (c) => {

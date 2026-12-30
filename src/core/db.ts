@@ -80,13 +80,13 @@ export const sendStop = async (d: Deps, userId: string) => { for (const m of awa
 export async function sendNow(d: Deps, id: string): Promise<void> { try { await sendMails(d, 1, id); } catch { console.error('mail failed'); } }
 /** 控えずに、1回だけ送ってみる */
 export async function sendOnce(d: Deps, m: Mail): Promise<void> { try { await d.mailer.send(m); } catch { console.error('mail failed'); } }
-export const OPERATOR_SUBJECT = '運営へのお知らせ';
-/** 運営への知らせ。中身は書かず、画面で確かめてもらう。表がこわれていても知らせられるように、控えられなければそのまま送る */
-export async function tellOperator(d: Deps, text: string): Promise<void> {
-  if (!d.operator) return; const id = randomId();
-  try { await (await queueMail(d, null, OPERATOR_SUBJECT, text, id)).run(); } catch {
+export const OPERATOR_SUBJECT = '運営へのお知らせ', URGENT_SUBJECT = `【急ぎ】${OPERATOR_SUBJECT}`;
+/** 運営への知らせ。中身は書かず、画面で確かめてもらう。急ぐものは、題だけで分かるようにする。表がこわれていても知らせられるように、控えられなければそのまま送る */
+export async function tellOperator(d: Deps, text: string, urgent = false): Promise<void> {
+  if (!d.operator) return; const id = randomId(), subject = urgent ? URGENT_SUBJECT : OPERATOR_SUBJECT;
+  try { await (await queueMail(d, null, subject, text, id)).run(); } catch {
     console.error('mail queue failed');
-    return sendOnce(d, { to: d.operator, subject: OPERATOR_SUBJECT, text });
+    return sendOnce(d, { to: d.operator, subject, text });
   }
   await sendNow(d, id);
 }

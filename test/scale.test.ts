@@ -11,7 +11,7 @@ import { jpeg, kit } from './kit.ts';
 // 本物と同じ種類のデータベースに架空の会員を入れ、画面ごとに数える。人数を変えて測るときは SCALE=4 npm test
 const SCALE = Number(process.env.SCALE ?? 1), USERS = 5000 * SCALE, MATCHES = 20_000 * SCALE;
 /** 読んでよい行の数。運営の「はじめ」は会員を数えるので人数に比例し、ほかは会員の数によらない */
-const MAX = { search: 80, searchSeen: 1500, searchLiked: 800, likes: 50, likes100: 600, talks: 100, talksHeavy: 400, chat: 150, poll: 15, cron: 50, admin: USERS * 1.2, adminList: 150, pile: 1500, find: 300, signup: 60, leave: 200, opening: 50 + (USERS / 10) * 2.2 };
+const MAX = { search: 80, searchSeen: 1500, searchLiked: 800, likes: 50, likes100: 600, talks: 100, talksHeavy: 400, chat: 150, poll: 15, cron: 50, admin: USERS * 1.2, adminList: 150, pile: 2000, find: 300, signup: 60, leave: 200, opening: 50 + (USERS / 10) * 2.2 };
 type Row = Record<string, string | number | null>;
 const { convertV4MiniflareOptions, Miniflare } = createRequire(process.cwd() + '/package.json')('miniflare'), mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: 'export default {}', compatibilityDate: '2026-12-01', cf: false, d1Databases: ['DB', 'NEW'] }));
 let k: Awaited<ReturnType<typeof kit>>, heavy: InstanceType<typeof k.Person>, popular: typeof heavy, usual: typeof heavy, chat = '', used = { read: 0, written: 0 };
@@ -66,7 +66,7 @@ test('S3 チャットは、自分のマッチと、開いた画面の分だけ�
 test('S4 定期処理は、期限が来たものがなければ、ほとんど読まず、動いた時刻の1行だけを書く', async (t) => { await within(t, '定期処理', MAX.cron, k.cron); assert.equal(used.written, 1); });
 test('S5 運営の画面は、待っているものと、会員の人数の分だけを読む', async (t) => { await within(t, 'はじめ', MAX.admin, () => k.adm('/admin')); for (const p of ['age', 'photos', 'reports']) await within(t, p, MAX.adminList, () => k.adm('/admin/' + p));
   // 同じ人への通報がたまっていても、未対応の件数と、その人への通報の件数の分だけを読む
-  await k.deps.db.prepare("INSERT INTO reports (id,target_key,target_name,category,created_at) SELECT 'open'||value, 'many', 'あ', 'x', value FROM json_each(?)").bind(JSON.stringify(Array.from({ length: 300 }, (_, i) => i))).run(); await within(t, '通報(未対応300件)', MAX.pile, () => k.adm('/admin/reports')); await k.deps.db.prepare("DELETE FROM reports WHERE target_key='many'").run();
+  await k.deps.db.prepare("INSERT INTO reports (id,reporter_id,target_key,target_name,category,created_at) SELECT 'open'||value, value, 'many', 'あ', 'x', key FROM json_each(?)").bind(JSON.stringify(Array.from({ length: 300 }, (_, i) => 'u' + String((i * 7919) % 1_000_003).padStart(7, '0')))).run(); await within(t, '通報(未対応300件)', MAX.pile, async () => { const r = await k.adm('/admin/reports'); assert.match(r.text, /通報は300件\(未対応300件\)、通報した人は300人</); return r; }); await k.deps.db.prepare("DELETE FROM reports WHERE target_key='many'").run();
 });
 /** 画面を1つ開く。移った先と、画面の中の写真も、本物のブラウザーと同じように取りに行く。返す値は、頼んだ回数 */
 async function visit(p: typeof usual, path: string, form?: Parameters<typeof usual.req>[1]): Promise<number> {

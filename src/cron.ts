@@ -1,5 +1,5 @@
-import { DAY, HOUR, LIMITS } from './core/config.ts';
-import { all, beat, dropFiles, one, OPERATOR_SUBJECT, queueAge, queueMail, rateLimit, run, sealMail, sendMails, st, tellOperator, willDrop, STILL } from './core/db.ts';
+import { DAY, HOUR, LIMITS, URGENT } from './core/config.ts';
+import { all, beat, dropFiles, one, OPERATOR_SUBJECT, queueAge, queueMail, rateLimit, run, sealMail, sendMails, st, tellOperator, URGENT_SUBJECT, willDrop, STILL } from './core/db.ts';
 import type { Deps } from './core/deps.ts';
 import { sendOpened, tellStuck } from './core/waitlist.ts';
 import { leave, purge, settle } from './week/match.ts';
@@ -42,9 +42,9 @@ export async function housekeeping(d: Deps): Promise<void> {
     for (const u of await all<{ id: string }>(d, "SELECT id FROM users WHERE (status='suspended' AND suspended_at<=?1) OR (status='active' AND age_status IN ('none','rejected') AND seen_at<=?2 AND created_at<=?2) LIMIT 10", now - LIMITS.suspendedDays * DAY, now - LIMITS.abandonedDays * DAY)) await leave(d, u.id, false);
   });
   await step('remind', async () => {
-    // 見落としを防ぐため、残っている間は半日ごとに運営へ知らせる
-    const wait = (await one<{ age: number; rep: number }>(d, "SELECT (SELECT COUNT(*) FROM age_checks WHERE status='pending' AND submitted_at<=?1) AS age, (SELECT COUNT(*) FROM reports WHERE status='open' AND created_at<=?1) AS rep", now - LIMITS.remindAfterHours * HOUR))!;
-    if ((wait.age || wait.rep) && (await rateLimit(d, 'tell:rest', 1, LIMITS.remindEveryHours * HOUR))) await (await queueMail(d, null, OPERATOR_SUBJECT, `確かめていないものが残っています。年齢確認${wait.age}件、通報${wait.rep}件です。`)).run();
+    // 見落としを防ぐため、残っている間は半日ごとに運営へ知らせる。急ぐ通報があるときは別に数えるので、ほかの知らせを出したばかりでも遅れない
+    const wait = (await one<{ age: number; rep: number; hot: number }>(d, "SELECT (SELECT COUNT(*) FROM age_checks WHERE status='pending' AND submitted_at<=?1) AS age, COUNT(*) AS rep, COALESCE(SUM(category IN (SELECT value FROM json_each(?2))),0) AS hot FROM reports WHERE status='open' AND created_at<=?1", now - LIMITS.remindAfterHours * HOUR, JSON.stringify(URGENT)))!;
+    if ((wait.age || wait.rep) && (await rateLimit(d, wait.hot ? 'tell:hot' : 'tell:rest', 1, LIMITS.remindEveryHours * HOUR))) await (await queueMail(d, null, wait.hot ? URGENT_SUBJECT : OPERATOR_SUBJECT, `確かめていないものが残っています。年齢確認${wait.age}件、通報${wait.rep}件${wait.hot ? `(急ぎ${wait.hot}件)` : ''}です。`)).run();
     await tellStuck(d);
   });
   await step('expire', () => d.db.batch([
