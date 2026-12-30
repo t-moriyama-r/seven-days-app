@@ -75,7 +75,7 @@ function fix(now, back, have, mark, backMark) {
     '控えのあとのマッチ': missing('matches', both), // 会話は戻らないが、残り時間は続く
     '登録を断る人': [...barred.values()].filter((r) => bans.get(r.person_key)?.until !== r.until).map((r) => insert(back, 'banned', r)), 'ブロック': missing('blocks'), '一度マッチした2人': missing('pairs', (r) => !again.has(`${r.a_key},${r.b_key}`)), '運営の記録': missing('audit_log'),
     // 控えのあとに登録した人の行はないので、だれのことかは照合用の値だけで持つ
-    '通報': rows(now, 'SELECT * FROM reports').filter((r) => reports.get(r.id)?.status !== r.status).map((r) => insert(back, 'reports', { ...r, reporter_id: known.has(r.reporter_id) ? r.reporter_id : null, target_id: known.has(r.target_id) ? r.target_id : null })),
+    '通報': rows(now, 'SELECT * FROM reports').filter((r) => { const x = reports.get(r.id); return x?.status !== r.status || (x.note_enc ?? null) !== (r.note_enc ?? null); }).map((r) => insert(back, 'reports', { ...r, reporter_id: known.has(r.reporter_id) ? r.reporter_id : null, target_id: known.has(r.target_id) ? r.target_id : null })),
     // 片付けの間に知らせを送ると、もう送った人を待つ人に戻してしまう。送る時刻を外して、止めておく
     '首都圏の外で待つ人': [...[...waits.values()].filter((w) => columns(back, 'waitlist').some((c) => (w[c.name] ?? null) !== (waiting.get(w.email_hash)?.[c.name] ?? null))).map((w) => insert(back, 'waitlist', w)), ...all('waitlist').filter((w) => !waits.has(w.email_hash)).map((w) => `DELETE FROM waitlist WHERE email_hash=${lit(w.email_hash)};`)],
     'ログイン': ['sessions', 'login_codes'].filter((t) => all(t).length).map((t) => `DELETE FROM ${t};`),

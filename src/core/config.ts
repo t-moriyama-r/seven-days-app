@@ -1,7 +1,7 @@
 export const HOUR = 3_600_000, DAY = 24 * HOUR;
 export const config = { serviceName: 'なのか', mailFromName: 'なのか' }; // 名前は仮。ここだけ直せば変わる
 export const LIMITS = {
-  likesPerDay: 10, messageLength: 1000, messagesPerPage: 50, evidenceMessages: 300, auditDays: 365,
+  likesPerDay: 10, messageLength: 1000, messagesPerPage: 50, evidenceMessages: 300, noteLength: 1000, auditDays: 365,
   codeMinutes: 10, sessionDays: 14, ageImageHours: 72, ageImageBytes: 600_000, photoBytes: 300_000,
   reportDays: 90, suspendedDays: 90, abandonedDays: 30, personKeyDays: 365, mailsPerRun: 20, mailHours: 24, cronStopMinutes: 30, fileMisses: 3,
   openMailsPerRun: 5, openMailsPerDay: 30, openMissesPerHour: 2, // 地域が開いた知らせに使う分。会員あてのお知らせと確認コードの分を残すため、少なくしておく。失敗した分は1日の数に入れず、1時間に試す数を別に決める
@@ -34,3 +34,5 @@ export const closedAreas = () => Object.keys(REGIONS).filter((x) => !isOpen(x));
 export const DOC_TYPES = ['運転免許証', 'マイナンバーカード(表面)', 'パスポート', '在留カード', '健康保険の資格確認書'] as const;
 export const AGE_REJECT = ['画像が読み取れません', '生年月日が写っていません', '書類の名前か発行元が写っていません', '氏名、住所、顔、番号が隠れていません', '申告した生まれた年と違います'] as const;
 export const REPORT = ['18歳未満と思われる', '会ったときに危険な目にあった', 'お金のやり取りを求められた', '勧誘、営業、投資の話', '既婚と思われる、年齢や性別が違う', 'しつこい、こわい、失礼', '写真やプロフィールの内容が不適切', 'そのほか'] as const;
+/** 運営の画面で、ほかより上に出す通報 */
+export const URGENT: readonly (typeof REPORT)[number][] = ['18歳未満と思われる', '会ったときに危険な目にあった'];
