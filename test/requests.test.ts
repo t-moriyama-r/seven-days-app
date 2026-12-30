@@ -44,6 +44,7 @@ test('Q4 札は10分で切れ、ほかの値では開かない。探したあと
   const t = ticketOf(await find(k, a.email)); k.tick(600_000 - 1); assert.equal((await k.adm(`${HOME}/file`, { ticket: t })).status, 200); k.tick(1); await bad(t); for (const x of ['', 'x', a.id, user(k, a.id).email_enc]) await bad(x);
   const old = ticketOf(await find(k, a.email)); await stop(k, a); await bad(old); const w = await wait(k, 'w@example.test'), was = ticketOf(await find(k, w.email)); k.tick(31_000); await wait(k, w.email, '東海'); await bad(was); assert.equal(k.q('SELECT area FROM waitlist')[0].area, '東海'); assert.equal(user(k, a.id).status, 'suspended');
   const b = await k.person('男性'), id = b.id, mine = ticketOf(await find(k, b.email)); await b.req('/me/leave', {}); await b.login(); assert.notEqual(b.id, id); await bad(mine); // 退会して登録し直したら、別の登録として探し直す
+  const c = await k.person('男性'), before = ticketOf(await find(k, c.email)); await c.req('/me/leave', {}); await bad(before); // 退会しただけでも、渡す前の注意が変わるので探し直す
 });
 test('Q5 待っている人の情報を消すと、知らせも届かない。確かめの画面でチェックを入れるまでは消えない', async () => {
   const k = await kit(), a = await wait(k, 'a@example.test'), b = await wait(k, 'b@example.test'), t = ticketOf(await find(k, a.email)), n = () => k.q('SELECT * FROM waitlist').length;

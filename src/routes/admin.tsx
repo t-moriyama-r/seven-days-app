@@ -180,7 +180,7 @@ admin.get('/find/:id', async (c) => {
   const to = `/admin/find/${m.id}`, left = m.status === 'left';
   return c.html(<Adm title={left ? '退会した会員' : nameOf(m)} on="/admin/find"><Flash text={c.req.query('e')} bad />{m.id === c.req.param('id') ? null : <p class="note">この会員は、退会して登録し直しています。いまの登録を出しています。</p>}<Person m={m} />
     {m.open ? <p class="note">未対応の通報があります。止めたあとも残るので、<a href="/admin/reports">通報</a>から確かめてください。</p> : null}<p class="note">{GONE}</p>
-    {m.status === 'suspended' ? <p>もう止めています。<a href={`/admin/members/${m.id}`}>停止を解く画面</a></p> : left && m.banned ? <p>同じメールアドレスでは、登録し直せません。</p> : <><h2>規約に反しているとき</h2><form class="form" method="post" action={to}><input type="hidden" name="do" value={left ? 'ban' : 'stop'} /><label for="why">止める理由</label><Options name="why" all={STOP_REASONS} />
+    {m.status === 'suspended' ? <p>もう止めています。{(await stoppedMember(d, m.id)) ? <a href={`/admin/members/${m.id}`}>停止を解く画面</a> : 'まもなく情報が消えるので、停止は解けません。'}</p> : left && m.banned ? <p>同じメールアドレスでは、登録し直せません。</p> : <><h2>規約に反しているとき</h2><form class="form" method="post" action={to}><input type="hidden" name="do" value={left ? 'ban' : 'stop'} /><label for="why">止める理由</label><Options name="why" all={STOP_REASONS} />
       {left ? <p class="note">理由は、操作の記録に残します。退会しているので、本人には知らせません。</p> : <><p class="note">理由は、操作の記録に残し、本人にメールで知らせます。だれから聞いたか分かりそうなときや、仕返しのおそれがあるときは、下に印を付けてください。</p><label class="agree"><input type="checkbox" name="quiet" value="1" /><span>{STOP_QUIET}</span></label></>}
       <button class="btn danger">{left ? '退会した相手が登録し直せないようにする' : 'この会員を止める'}</button></form></>}
     {m.minor_at ? <p>18歳未満として止めました。</p> : <Minor to={to} name={left ? '退会した会員' : nameOf(m)} tells={await canTell(d, m.status === 'active', m.person_key)} />}</Adm>);

@@ -76,7 +76,7 @@ export function requests(Adm: Shell) {
   app.get('/signup', async (c) => {
     const s = await signup(c.get('deps'));
     return c.html(<Adm title="新しい登録" on="/admin/signup"><Flash text={c.req.query('ok') ? '切り替えました。すぐに効いています。' : null} /><Flash text={s.lost ? signupText(s) : null} bad /><p><b>{s.stopped ? '止めています' : '受け付けています'}</b>{s.at ? `(${at(s.at)}から)` : ''}</p>
-      <ul class="notes"><li>止めると、登録していない人には確認コードを送りません。ログインの画面に、いまは受け付けていないことを出します。</li><li>いまいる会員は、ログインも利用も続けられます。一度ログインして、登録の途中になっている人も、続きができます。</li><li>首都圏の外で待つ人の受け付けも止まります。地域が開いたことを知らせるメールは、受け付けを始めるまで送りません。</li></ul>
+      <ul class="notes"><li>止めると、登録していない人には確認コードを送りません。ログインの画面に、いまは受け付けていないことを出します。</li><li>いまいる会員は、ログインも利用も続けられます。一度ログインして、登録の途中になっている人も、続きができます。</li><li>首都圏の外で待つ人の受け付けも止まります。登録の途中の人だけは、待つ方も選べます。地域が開いたことを知らせるメールは、受け付けを始めるまで送りません。</li></ul>
       {s.stopped ? null : <Turn to="stop" label="新しい登録を止める" cls="btn danger" />}{s.stopped || s.lost ? <Turn to="start" label="新しい登録の受け付けを始める" cls="btn" /> : null}</Adm>);
   });
   app.post('/signup', async (c) => {

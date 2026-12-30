@@ -112,3 +112,7 @@ test('F15 登録とプロフィールの保存で、見えない文字を取り�
   const EMOJI = ['👩\u200d💻', '👩🏽\u200d🚀', '🏳\ufe0f\u200d🌈', '❤\ufe0f\u200d🔥', '👨\u200d👩\u200d👧', '1\ufe0f\u20e3', '🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}', '🇯🇵', '葛\u{e0100}']; for (const x of EMOJI) { await save({ nickname: x.length > 10 ? 'けんた' : x, about: `${x}\n${x}です` }); assert.equal(saved().about, `${x}\n${x}です`); if (x.length <= 10) assert.equal(saved().nickname, x); }
   await save({ nickname: '\u202eけ\u{e0061}んた\ufeff', job: '会\u00ad社員\u200d', about: 'あ\u200bい\r\nう\u2800' }); assert.deepEqual(saved(), { nickname: 'けんた', job: '会社員', about: 'あい\nう' }); for (const nickname of ['\u200b', '\u3164\u200d']) assert.match((await save({ nickname })).text, /入力していないところ/); assert.equal(saved().nickname, 'けんた');
 });
+test('F16 停止を解ける会員のときだけ、解く画面へのリンクを出す', async () => {
+  const k = await kit(), p = await k.person('男性'); await k.adm(page(p.id), { do: 'stop', why: WHY }); const link = `/admin/members/${p.id}`; assert.ok((await k.adm(page(p.id))).text.includes(link)); assert.equal((await k.adm(link)).status, 200);
+  k.q('UPDATE users SET suspended_at=0 WHERE id=?', p.id); const r = await k.adm(page(p.id)); assert.equal((await k.adm(link)).status, 404); assert.ok(!r.text.includes(link)); assert.match(r.text, /停止は解けません/);
+});

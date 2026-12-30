@@ -8,7 +8,7 @@ import { alive } from './rules.ts';
 // 会員から、自分の情報を見たい、消したいと頼まれたときの部品。メールアドレスの完全一致だけで探す
 
 /** 見つかった人。画面には暗号化した札として渡し、アドレスも照合用の値も出さない。stopped は止めた時刻、wait は待ち始めた時刻で、なければ null */
-export interface Asked { hash: string; key: string; id: string | null; stopped: number | null; wait: number | null; at: number }
+export interface Asked { hash: string; key: string; id: string | null; status: Seen['status']; stopped: number | null; wait: number | null; at: number }
 /** apart は、二度と出さないための値があるか。hushed は、18歳未満として止めて、そのことを本人に知らせていないか */
 interface Seen { status: 'active' | 'suspended' | 'left' | null; name: string | null; barred: number | null; reports: number; open: number; unsent: number; apart: number; hushed: number }
 export interface Found extends Seen { asked: Asked }
@@ -22,14 +22,14 @@ const look = async (d: Deps, hash: string, key: string): Promise<Found> => {
       EXISTS (SELECT 1 FROM pairs WHERE a_key=?2 OR b_key=?2) OR EXISTS (SELECT 1 FROM blocks WHERE from_key=?2 OR to_key=?2) AS apart,
       u.minor_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM audit_log WHERE at>=u.left_at-60000 AND target=u.id AND action='stop_told' AND note=?4) AS hushed
     FROM (SELECT 1) LEFT JOIN u`, hash, key, d.now(), STOP_MINOR))!;
-  return { asked: { hash, key, id, stopped: seen.status === 'suspended' ? suspended_at : null, wait, at: d.now() }, ...seen };
+  return { asked: { hash, key, id, status: seen.status, stopped: seen.status === 'suspended' ? suspended_at : null, wait, at: d.now() }, ...seen };
 };
 export const find = async (d: Deps, email: string) => look(d, await d.keys.hash('email', email), await d.keys.hash('person', email));
 export const seal = (d: Deps, a: Asked) => d.keys.seal('asked', JSON.stringify(a));
 /** 札を開く。古いか、探したあとで登録、停止、待つ記録のどれかが変わっていれば null */
 export async function reopen(d: Deps, ticket: unknown): Promise<Found | null> {
   const a = await d.keys.open('asked', String(ticket ?? '')).then((x) => JSON.parse(x) as Asked, () => null); if (!a || a.at <= d.now() - TICKET_MINUTES * 60_000) return null;
-  const f = await look(d, a.hash, a.key), n = f.asked; return n.id === a.id && n.stopped === a.stopped && n.wait === a.wait ? f : null;
+  const f = await look(d, a.hash, a.key), n = f.asked; return n.id === a.id && n.status === a.status && n.stopped === a.stopped && n.wait === a.wait ? f : null;
 }
 
 /** もう一度入れてもらったアドレスが、探した人のものか。別の人を消す取り違えを防ぐ */
