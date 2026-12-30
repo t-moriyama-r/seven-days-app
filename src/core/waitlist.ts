@@ -12,7 +12,7 @@ export const stuckCount = async (d: Deps) => (await one<{ n: number }>(d, `SELEC
 export const stuckText = (n: number) => `地域が開いたことを知らせるメールを、送れずに止まっている人が${n}人います。運営の画面の「待っている人」で確かめてください。`;
 /** 止まっている人が残っている間は、半日ごとに運営へ知らせる。同じメール会社で送るので、これが届かないときのために「はじめ」の画面にも出す */
 export async function tellStuck(d: Deps): Promise<void> {
-  const n = await stuckCount(d); if (n && (await rateLimit(d, 'tell:open', 1, 12 * HOUR))) await (await queueMail(d, null, OPERATOR_SUBJECT, stuckText(n))).run();
+  const n = await stuckCount(d); if (n && (await rateLimit(d, 'tell:open', 1, LIMITS.remindEveryHours * HOUR))) await (await queueMail(d, null, OPERATOR_SUBJECT, stuckText(n))).run();
 }
 /** 続けて失敗したときに、少し休むための数 */
 const MISS = 'open:miss';
