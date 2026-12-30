@@ -27,7 +27,7 @@ export async function sendOpened(d: Deps, max: number): Promise<void> {
     st(d, `SELECT email_hash FROM waitlist WHERE ${due} ORDER BY next_at LIMIT ?3`, d.now(), open, max)]);
   let stuck = stop!.meta.changes;
   for (const { email_hash: h } of list!.results) {
-    if (!(await rateLimit(d, 'open:day', LIMITS.openMailsPerDay, DAY))) break;
+    if (!(await rateLimit(d, `open:${new Date(d.now()).toISOString().slice(0, 10)}`, LIMITS.openMailsPerDay, DAY))) break; // メール会社の1日と同じく、UTCの日付で数える
     // 間は5分から広がって、長くて1時間
     const w = await one<{ area: string; email_enc: string; notice_id: string }>(d, `UPDATE waitlist SET first_at=COALESCE(first_at,?1), next_at=?1+MIN(3600000, MAX(300000, ?1-COALESCE(first_at,?1))) WHERE email_hash=?3 AND ${due} RETURNING area, email_enc, notice_id`, d.now(), open, h);
     if (!w) continue; // ほかの回が先に送ったか、本人が登録したか、待ち直した
