@@ -4,6 +4,7 @@ export const LIMITS = {
   likesPerDay: 10, messageLength: 1000, messagesPerPage: 50, evidenceMessages: 300, noteLength: 1000, words: 200, wordLength: 30, auditDays: 365,
   codeMinutes: 10, sessionDays: 14, ageImageHours: 72, ageImageBytes: 600_000, photoBytes: 300_000,
   reportDays: 90, suspendedDays: 90, abandonedDays: 30, personKeyDays: 365, mailsPerRun: 20, mailHours: 24, cronStopMinutes: 30, fileMisses: 3,
+  remindAfterHours: 6, remindEveryHours: 12, ageTellHours: 1, // 運営に知らせる間隔。docs の手順にも書いている
   openMailsPerRun: 5, openMailsPerDay: 30, openMissesPerHour: 2, // 地域が開いた知らせに使う分。会員あてのお知らせと確認コードの分を残すため、少なくしておく。失敗した分は1日の数に入れず、1時間に試す数を別に決める
 };
 /** 規約とプライバシーポリシーに出す値。決まるまでは null にしておくと、画面に「未定」と出る。日数の3つは案 */

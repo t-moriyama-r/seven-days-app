@@ -43,8 +43,8 @@ export async function housekeeping(d: Deps): Promise<void> {
   });
   await step('remind', async () => {
     // 見落としを防ぐため、残っている間は半日ごとに運営へ知らせる
-    const wait = (await one<{ age: number; rep: number }>(d, "SELECT (SELECT COUNT(*) FROM age_checks WHERE status='pending' AND submitted_at<=?1) AS age, (SELECT COUNT(*) FROM reports WHERE status='open' AND created_at<=?1) AS rep", now - 6 * HOUR))!;
-    if ((wait.age || wait.rep) && (await rateLimit(d, 'tell:rest', 1, 12 * HOUR))) await (await queueMail(d, null, OPERATOR_SUBJECT, `確かめていないものが残っています。年齢確認${wait.age}件、通報${wait.rep}件です。`)).run();
+    const wait = (await one<{ age: number; rep: number }>(d, "SELECT (SELECT COUNT(*) FROM age_checks WHERE status='pending' AND submitted_at<=?1) AS age, (SELECT COUNT(*) FROM reports WHERE status='open' AND created_at<=?1) AS rep", now - LIMITS.remindAfterHours * HOUR))!;
+    if ((wait.age || wait.rep) && (await rateLimit(d, 'tell:rest', 1, LIMITS.remindEveryHours * HOUR))) await (await queueMail(d, null, OPERATOR_SUBJECT, `確かめていないものが残っています。年齢確認${wait.age}件、通報${wait.rep}件です。`)).run();
     await tellStuck(d);
   });
   await step('expire', () => d.db.batch([
@@ -57,7 +57,7 @@ export async function housekeeping(d: Deps): Promise<void> {
   await step('mail', async () => { left = LIMITS.mailsPerRun - 1 - (await sendMails(d, LIMITS.mailsPerRun - 1)); }); // 1件は、下の失敗の知らせのために空けておく
   await step('open', () => sendOpened(d, Math.min(left, LIMITS.openMailsPerRun))); // 会員あてのお知らせが残した分だけを使う
   if (failed.length) {
-    if (await rateLimit(d, 'tell:failed', 1, 12 * HOUR).catch(() => true)) await tellOperator(d, `定期の片付けの一部が失敗しました(${failed.join('、')})。記録を確かめてください。`);
+    if (await rateLimit(d, 'tell:failed', 1, LIMITS.remindEveryHours * HOUR).catch(() => true)) await tellOperator(d, `定期の片付けの一部が失敗しました(${failed.join('、')})。記録を確かめてください。`);
     throw new Error('housekeeping failed: ' + failed.join(','));
   }
   await beat(d);
