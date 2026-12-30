@@ -34,8 +34,8 @@ function pack(db) {
   for (const t of tables(db)) { console.log(t.sql + ';'); for (const r of rows(db, `SELECT * FROM ${t.name}`)) console.log(insert(db, t.name, r).join('\n')); }
   for (const x of rows(db, "SELECT sql FROM sqlite_schema WHERE type<>'table' AND sql IS NOT NULL")) console.log(x.sql + ';');
 }
-/** そのデータに残っている、いちばん新しい時刻。先の予定の時刻は数えない */
-const last = (db) => Math.max(0, ...tables(db).flatMap((t) => columns(db, t.name).filter((c) => c.type === 'INTEGER' && /^at$|_at$/.test(c.name) && !/^(expires|next)_at$/.test(c.name)).map((c) => rows(db, `SELECT MAX(${c.name}) AS t FROM ${t.name}`)[0].t ?? 0)));
+/** そのデータに残っている、いちばん新しい時刻。先の予定の時刻と、だれも使っていなくても進む定期処理の時刻は数えない */
+const last = (db) => Math.max(0, ...tables(db).filter((t) => t.name !== 'cron_beat').flatMap((t) => columns(db, t.name).filter((c) => c.type === 'INTEGER' && /^at$|_at$/.test(c.name) && !/^(expires|next)_at$/.test(c.name)).map((c) => rows(db, `SELECT MAX(${c.name}) AS t FROM ${t.name}`)[0].t ?? 0)));
 /** どの now.sql で当て直したかの印。当て直すと戻したデータに残るので、2回目からは時刻を比べない */
 const markOf = (file) => 'restore:' + createHash('sha256').update(readFileSync(file)).digest('hex').slice(0, 32), marked = (db, k) => rows(db, `SELECT 1 FROM rate_limits WHERE k=${lit(k)}`).length > 0;
 /** 当て直したあとに片付けを動かし、もう一度これを動かす。すべて0件になったら終わり */

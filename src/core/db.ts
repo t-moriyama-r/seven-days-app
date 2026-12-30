@@ -83,3 +83,12 @@ export async function tellOperator(d: Deps, text: string): Promise<void> {
   }
   await sendNow(d, id);
 }
+
+// ---- 定期処理の見張り ----
+/** 定期処理が、1つも失敗せずに最後まで動いたことを残す */
+export const beat = (d: Deps) => run(d, 'INSERT INTO cron_beat (id,at) VALUES (1,?1) ON CONFLICT(id) DO UPDATE SET at=?1', d.now());
+/** 最後に終わった時刻と、止まっているか。まだ一度も終わっていなければ、止まっていると見る */
+export async function lastBeat(d: Deps): Promise<{ at: number | null; stopped: boolean }> {
+  const at = (await one<{ at: number }>(d, 'SELECT at FROM cron_beat'))?.at ?? null;
+  return { at, stopped: at === null || at <= d.now() - LIMITS.cronStopMinutes * 60_000 };
+}

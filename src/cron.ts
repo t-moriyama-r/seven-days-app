@@ -1,5 +1,5 @@
 import { DAY, HOUR, LIMITS } from './core/config.ts';
-import { all, dropFiles, one, OPERATOR_SUBJECT, queueAge, queueMail, rateLimit, run, sealMail, sendMails, st, tellOperator, willDrop, STILL } from './core/db.ts';
+import { all, beat, dropFiles, one, OPERATOR_SUBJECT, queueAge, queueMail, rateLimit, run, sealMail, sendMails, st, tellOperator, willDrop, STILL } from './core/db.ts';
 import type { Deps } from './core/deps.ts';
 import { leave, purge, settle } from './week/match.ts';
 import { WARN_MS } from './week/rules.ts';
@@ -53,4 +53,5 @@ export async function housekeeping(d: Deps): Promise<void> {
     if (await rateLimit(d, 'tell:failed', 1, 12 * HOUR).catch(() => true)) await tellOperator(d, `定期の片付けの一部が失敗しました(${failed.join('、')})。記録を確かめてください。`);
     throw new Error('housekeeping failed: ' + failed.join(','));
   }
+  await beat(d);
 }

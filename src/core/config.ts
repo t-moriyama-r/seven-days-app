@@ -3,7 +3,7 @@ export const config = { serviceName: 'なのか', mailFromName: 'なのか' }; /
 export const LIMITS = {
   likesPerDay: 10, messageLength: 1000, messagesPerPage: 50, evidenceMessages: 300, auditDays: 365,
   codeMinutes: 10, sessionDays: 14, ageImageHours: 72, ageImageBytes: 600_000, photoBytes: 300_000,
-  reportDays: 90, suspendedDays: 90, abandonedDays: 30, personKeyDays: 365, mailsPerRun: 20, mailHours: 24,
+  reportDays: 90, suspendedDays: 90, abandonedDays: 30, personKeyDays: 365, mailsPerRun: 20, mailHours: 24, cronStopMinutes: 30,
 };
 /** 規約とプライバシーポリシーに出す値。決まるまでは null にしておくと、画面に「未定」と出る。日数の3つは案 */
 export const LEGAL: { operator: string | null; address: string | null; contact: string | null; startDate: string | null; court: string | null; damagesYen: number | null; dataCountries: string | null; mailService: string; closeNoticeDays: number | null; changeNoticeDays: number | null; backupDays: number | null } = {

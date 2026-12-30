@@ -67,3 +67,7 @@ test('C4 運営の画面は、正しい署名がなければ開かない', async
 });
 test('C5 人の操作と確かめられなければ、確認コードを送らない', async () => { const n = mails.length, p = new Browser('e@example.test', '192.0.2.7'); assert.match((await p.req('/login')).headers.get('content-security-policy'), /frame-src https:\/\/challenges/); turnstile = false; assert.equal((await p.req('/login', { email: p.email, 'cf-turnstile-response': 't' })).status, 400); turnstile = true; assert.equal((await p.req('/login', { email: p.email })).status, 400); assert.equal(mails.length, n); });
 test('C6 暗号化されていない接続は、https に送る', async () => { const r = await mf.dispatchFetch('http://app.test/login?x=1', { redirect: 'manual' }); assert.equal(r.status, 308); assert.equal(r.headers.get('location'), 'https://app.test/login?x=1'); });
+test('C9 確認用のアドレスは、定期処理が終わると200になる。だれでも開けて、中身はない', async () => {
+  const up = async (method) => { const r = await mf.dispatchFetch(HOST + '/up', { method }); return [r.status, await r.text(), r.headers.get('set-cookie')]; }, w = await mf.getWorker(); await db.prepare('DELETE FROM cron_beat').run(); assert.deepEqual(await up('GET'), [503, '', null]);
+  assert.equal((await w.scheduled({ cron: '*/5 * * * *' })).outcome, 'ok'); assert.deepEqual(await up('GET'), [200, '', null]); assert.deepEqual(await up('HEAD'), [200, '', null]);
+});
