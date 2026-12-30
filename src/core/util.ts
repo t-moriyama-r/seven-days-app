@@ -8,6 +8,14 @@ export const ageOf = (birthYear: number, now: number) => Number(jstDay(now).slic
 export const pick = <T extends string>(all: readonly T[], v: unknown): T | null => all.find((x) => x === v) ?? null;
 /** 送られてきた文。改行をそろえ、前後の空白を取り、長すぎる分は切る */
 export const text = (v: unknown, max: number) => String(v ?? '').replace(/\r\n?/g, '\n').trim().slice(0, max);
+/** 見えない文字。向きを変える文字や、空白に見えるだけの文字も含む。絵文字をつなぐ U+200D と、絵文字や漢字の形を選ぶ文字は、その役に立っているところだけ残す */
+const HIDDEN = new RegExp([
+  String.raw`(?![\n\r\t])\p{Cc}|\u2800|(?![\u200d\ufe00-\ufe0f\u{e0020}-\u{e007f}\u{e0100}-\u{e01ef}])\p{Default_Ignorable_Code_Point}`,
+  String.raw`(?<!\p{Extended_Pictographic}\ufe0f?\p{Emoji_Modifier}?)\u200d|\u200d(?!\p{Extended_Pictographic})`,
+  String.raw`(?<![\p{Emoji}\p{Script=Han}])[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|(?<!\u{1f3f4}[\u{e0020}-\u{e007e}]*)[\u{e0020}-\u{e007f}]`,
+].join('|'), 'gu');
+/** プロフィールの文。見えない文字を取り除くので、見たままの名前で探せる */
+export const plain = (v: unknown, max: number) => text(String(v ?? '').replace(HIDDEN, ''), max);
 export const normalizeEmail = (v: unknown): string | null => {
   const s = String(v ?? '').normalize('NFKC').trim().toLowerCase();
   return s.length <= 254 && /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]+$/.test(s) ? s : null;

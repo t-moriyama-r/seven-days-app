@@ -83,12 +83,32 @@ test('F10 終わった通報からも止められ、通報の結果、操作の�
   k.tick(k.HOUR); await k.adm(path, { do: 'minor', seen: String(x.report().closed_at) }); assert.equal(user(k, b.id).status, 'left'); assert.equal(x.report().action, '18歳未満のため止めた'); assert.deepEqual(x.did(), ['report_none', 'report_stop', 'report_minor']); assert.doesNotMatch((await k.adm(path)).text, /18歳未満なので|この会員を止める|あとから分かった/);
 });
 test('F11 停止を解いたあと、同じ通報からもう一度止めると、新しい停止の理由として出る。同時に押しても記録は1件', async () => {
-  const x = await closed({ do: 'stop', why: WHY }), { k, b, path } = x; assert.equal(await x.seen(), ''); await k.adm(`/admin/members/${b.id}`, { why: 'まちがい' }); k.tick(k.HOUR); const seen = await x.seen(), press = () => k.adm(path, { do: 'stop', why: OTHER, seen }); assert.ok(seen);
-  const hit = afterRead(k, 'r.closed_at=?2', press); await press(); assert.ok(hit()); assert.deepEqual(x.did(), ['report_stop', 'report_stop']); assert.equal(x.report().closed_at, k.clock.t); assert.deepEqual(k.mails.map((m) => m.text), [stopText(OTHER)]); assert.ok((await k.adm('/admin/members')).text.includes(`「${REPORT[3]}」の通報`));
+  const x = await closed({ do: 'stop', why: WHY }), { k, b, path } = x; assert.equal(await x.seen(), ''); await k.adm(`/admin/members/${b.id}`, { why: 'まちがい' }); k.tick(k.HOUR); const seen = await x.seen(), press = () => k.adm(path, { do: 'stop', why: OTHER, seen }), at = k.clock.t; assert.ok(seen);
+  const hit = afterRead(k, 'r.closed_at=?2', async () => { await press(); k.tick(1); }); await press(); assert.ok(hit()); assert.equal(k.clock.t, at + 1); assert.deepEqual(x.did(), ['report_stop', 'report_stop']); assert.equal(x.report().closed_at, at); // 1ミリ秒あとに書いた方は、記録も時刻も変えない assert.deepEqual(k.mails.map((m) => m.text), [stopText(OTHER)]); assert.ok((await k.adm('/admin/members')).text.includes(`「${REPORT[3]}」の通報`));
+  // 見ていた結果と同じ時刻に、もう一度止め直したときも、2人で1件
+  await k.adm(`/admin/members/${b.id}`, { why: 'まちがい' }); const now = String(k.clock.t = x.report().closed_at), same = () => k.adm(path, { do: 'stop', why: OTHER, seen: now }), twice = afterRead(k, 'r.closed_at=?2', same); await same(); assert.ok(twice()); assert.equal(x.did().length, 2);
 });
 test('F12 開いている間にほかの人が処理した通報では、止めずに、いまの結果を見せて選び直してもらう。「問題なし」などでは、終わった通報は変わらない', async () => {
   const x = await closed(), { k, b, path } = x, was = { ...x.report() }; for (const form of [{ do: 'stop', why: WHY }, { do: 'minor' }, { do: 'stop', why: WHY, seen: '1' }] as Record<string, string>[]) { const r = await k.adm(path, form); assert.match(message(r), /先に処理しました/); assert.equal((await k.adm(r.to!)).status, 200); }
   for (const act of ['none', 'done', 'x']) await k.adm(path, { do: act, seen: String(was.closed_at) }); assert.deepEqual({ ...x.report() }, was); assert.equal(user(k, b.id).status, 'active'); assert.match(message(await k.adm(path, { do: 'stop', seen: String(was.closed_at) })), /理由を選んでください/); assert.equal(user(k, b.id).status, 'active');
   // 相手が退会していれば、登録し直しだけを断る
   await b.req('/me/leave', {}); assert.match((await k.adm(path)).text, /登録し直せないようにする/); await k.adm(path, { do: 'stop', seen: String(was.closed_at) }); assert.equal(k.q('SELECT * FROM banned').length, 1); assert.equal(x.report().action, '利用を止めた');
+});
+test('F13 18歳未満で止めて30日たち、会員の行が消えた通報では、もう一度止めるボタンを出さず、送られてきても何も変えない', async () => {
+  for (const act of ['minor', 'none']) {
+    const x = await closed({ do: act }), { k, b, path } = x, state = () => [x.report(), x.did(), k.q('SELECT * FROM banned')].map((v) => JSON.stringify(v)); if (act === 'none') { assert.match((await k.adm(path)).text, /18歳未満なので/); await b.req('/me/leave', {}); assert.match((await k.adm(path)).text, /18歳未満なので/); }
+    k.tick(30 * k.DAY); await k.cron(); assert.equal(user(k, b.id), undefined); const was = state(), t = (await k.adm(path)).text; assert.doesNotMatch(t, /18歳未満なので/, act); assert.equal(/登録し直せないようにする/.test(t), act === 'none');
+    assert.match(message(await k.adm(path, { do: 'minor', seen: String(x.report().closed_at) })), /いまの結果を確かめて/); assert.deepEqual(state(), was, act);
+  }
+});
+test('F14 「@」を含むニックネームも探せる。長いアドレスは切れずに届き、アドレスの形のときだけ案内を出す', async () => {
+  const k = await kit(), long = 'a.very.long.address.of.someone@mail.example.test'; for (const name of ['@けん', 'けん＠東京', 'ゆう@']) await k.person('男性', name); const c = await k.person('男性', 'けんた', long); assert.match((await k.adm('/admin/find')).text, /id="name" name="name" maxlength="254"/);
+  for (const [name, want] of [['@けん', '@けん'], ['@', '@けん'], ['けん＠', 'けん＠東京'], ['ゆう@', 'ゆう@'], [long, 'けんた']] as const) assert.deepEqual(names((await find(k, { name })).text), [want], name); assert.ok((await find(k, { name: long })).text.includes(page(c.id)));
+  for (const name of [long.slice(0, -5) + ',', 'a.very.long.address.of.someone@mail', 'けんた <x@example.test>', 'ｋｅｎ＠ｅｘａｍｐｌｅ']) { const r = await find(k, { name }); assert.equal(r.status, 400, name); assert.match(r.text, /「@」は入れずに/); }
+});
+test('F15 登録とプロフィールの保存で、見えない文字を取り除く。絵文字と漢字の形は変えない', async () => {
+  const k = await kit(), b = await k.person('男性', '\u200bけ\u200dん\u2060\ufe0fた\u3164'), saved = () => ({ ...k.q('SELECT nickname,job,about FROM profiles WHERE user_id=?', b.id)[0] }), save = (x: Record<string, string>) => b.req('/me/edit', { nickname: 'けんた', job: '会社員', about: '', area: '東京都', ...x });
+  assert.equal(saved().nickname, 'けんた'); assert.deepEqual(names((await find(k, { name: 'け\u200bんた' })).text), ['けんた']);
+  const EMOJI = ['👩\u200d💻', '👩🏽\u200d🚀', '🏳\ufe0f\u200d🌈', '❤\ufe0f\u200d🔥', '👨\u200d👩\u200d👧', '1\ufe0f\u20e3', '🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}', '🇯🇵', '葛\u{e0100}']; for (const x of EMOJI) { await save({ nickname: x.length > 10 ? 'けんた' : x, about: `${x}\n${x}です` }); assert.equal(saved().about, `${x}\n${x}です`); if (x.length <= 10) assert.equal(saved().nickname, x); }
+  await save({ nickname: '\u202eけ\u{e0061}んた\ufeff', job: '会\u00ad社員\u200d', about: 'あ\u200bい\r\nう\u2800' }); assert.deepEqual(saved(), { nickname: 'けんた', job: '会社員', about: 'あい\nう' }); for (const nickname of ['\u200b', '\u3164\u200d']) assert.match((await save({ nickname })).text, /入力していないところ/); assert.equal(saved().nickname, 'けんた');
 });
